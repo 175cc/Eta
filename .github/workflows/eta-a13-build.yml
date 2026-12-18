@@ -69,13 +69,35 @@ jobs:
             echo "::error::Debug APK 数量异常（${#apks[@]}）。"
             exit 1
           fi
+
+          # 版本号不在这里解析文件名，直接读 Gradle 写的 output-metadata.json：
+          # 它是 versionName 的唯一权威来源，上游改 app/build.gradle.kts 的 versionName
+          # 后这里自动跟随，本文件无需任何改动。
+          meta=app/build/outputs/apk/debug/output-metadata.json
+          if [[ ! -f "$meta" ]]; then
+            echo "::error::缺少 $meta，无法确定版本号。"
+            exit 1
+          fi
+          version_name="$(jq -r '.elements[0].versionName' "$meta")"
+          version_code="$(jq -r '.elements[0].versionCode' "$meta")"
+          if [[ -z "$version_name" || "$version_name" == "null" ]]; then
+            echo "::error::output-metadata.json 中 versionName 为空。"
+            exit 1
+          fi
+          # CI 构建会追加 -debug+<sha>，资产名只要上游纯净版本号
+          upstream_version="${version_name%%-debug*}"
+
           echo "path=${apks[0]}" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "${apks[0]}")" >> "$GITHUB_OUTPUT"
+          echo "version=${upstream_version}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
+          echo "版本名=${version_name} 上游版本=${upstream_version} versionCode=${version_code}"
 
       - name: 上传 artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: eta-debug-apk
+          # artifact 名也带上游版本号，Actions 列表里一眼能看出是哪个版本
+          name: eta-${{ steps.apk.outputs.version }}-android13-debug
           path: ${{ steps.apk.outputs.path }}
           archive: false
           if-no-files-found: error
@@ -89,22 +111,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APK: ${{ steps.apk.outputs.path }}
           APK_NAME: ${{ steps.apk.outputs.name }}
+          # 版本号来自 output-metadata.json，即上游 app/build.gradle.kts 的 versionName；
+          # 本文件不含任何硬编码版本号，上游升版后自动跟随。
+          VERSION_NAME: ${{ steps.apk.outputs.version }}
+          VERSION_CODE: ${{ steps.apk.outputs.version_code }}
         run: |
           set -euo pipefail
           release_tag=android13-latest
           upstream_sha="$(git rev-parse --short HEAD)"
 
-          # Gradle 产物名形如 Eta-v4.0.2-debug+489ad75.apk：
-          #   去掉 Eta-v 与 .apk 得到 4.0.2-debug+489ad75，再截到 -debug 之前得到上游版本号 4.0.2。
-          # 最终资产名带上版本号，便于区分：Eta4.0.2-android13-debug.apk
-          build_name="${APK_NAME#Eta-v}"
-          build_name="${build_name%.apk}"
-          version_name="${build_name%%-debug*}"
-          if [[ -z "$version_name" ]]; then
-            echo "::warning::未能从 $APK_NAME 解析版本号，退化为使用完整构建名。"
-            version_name="$build_name"
+          if [[ -z "$VERSION_NAME" ]]; then
+            echo "::error::未取到版本号，拒绝发布。"
+            exit 1
           fi
-          asset_name="Eta${version_name}-android13-debug.apk"
+          asset_name="Eta${VERSION_NAME}-android13-debug.apk"
 
           install -m 644 "$APK" "$RUNNER_TEMP/$asset_name"
           # 同时保留固定资产名，让 README 的固定直链不随版本号变化而失效
@@ -114,8 +134,8 @@ jobs:
           notes_file="$RUNNER_TEMP/release-notes.md"
           : > "$notes_file"
           printf '**Android 13（API 33）修复版**，跟随 [Mangi-11/Eta](https://github.com/Mangi-11/Eta) 上游构建。\n\n' >> "$notes_file"
-          printf -- '- 上游版本：`%s`\n' "$version_name" >> "$notes_file"
-          printf -- '- 完整构建名：`%s`\n' "$build_name" >> "$notes_file"
+          printf -- '- 上游版本：`%s`（versionCode `%s`）\n' "$VERSION_NAME" "$VERSION_CODE" >> "$notes_file"
+          printf -- '- 构建名：`%s`\n' "$APK_NAME" >> "$notes_file"
           printf -- '- 上游提交：`%s`\n' "$upstream_sha" >> "$notes_file"
           printf -- '- 最低系统：Android 13（API 33），API 34 专属能力在运行时降级\n' >> "$notes_file"
           printf -- '- 签名：Debug 签名，与原版发版包签名不同\n\n' >> "$notes_file"
@@ -137,7 +157,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$release_tag" \
               --repo "$GITHUB_REPOSITORY" \
-              --title "Eta ${version_name} Android 13 修复版" \
+              --title "Eta ${VERSION_NAME} Android 13 修复版" \
               --notes-file "$notes_file" \
               --latest
           else
@@ -145,7 +165,7 @@ jobs:
               "$RUNNER_TEMP/$asset_name" "$RUNNER_TEMP/Eta-android13-debug.apk" \
               --repo "$GITHUB_REPOSITORY" \
               --target "$upstream_sha" \
-              --title "Eta ${version_name} Android 13 修复版" \
+              --title "Eta ${VERSION_NAME} Android 13 修复版" \
               --notes-file "$notes_file" \
               --latest
           fi
