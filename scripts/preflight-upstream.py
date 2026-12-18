@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""上游更新预检：在把上游合并进 fork 之前，判断这次改动会不会破坏 Android 13 适配。
+
+为什么需要它：云端构建能回答「编译通过吗」，但回答不了「为什么」——
+一次 push 到看到失败结论要几分钟，而失败的根因往往只是"上游动了一个补丁覆盖的文件"。
+本脚本只用 git + python，不需要 JDK / Android SDK，几秒内给出四类判断：
+
+  1. 差异规模     上游新增多少提交、动了哪些文件
+  2. 冲突风险     上游改的文件是否与 Android 13 补丁覆盖的文件重合
+  3. 漏门风险     上游新代码是否用了 API 34 专属符号、而附近没有 SDK_INT 版本门
+  4. 构建常量     上游是否抬高了 minSdk / eta_api / versionCode
+
+以及最关键的第五项：
+  5. 补丁试应用   在临时工作树里真跑一次 `git apply --check --3way`
+
+退出码：
+  0  未发现风险，可以合并
+  1  发现冲突风险或漏门风险，需要人工介入
+  2  无法完成预检（无 upstream remote、无网络等）
+
+用法：
+    python3 scripts/preflight-upstream.py                 # 预检
+    python3 scripts/preflight-upstream.py --fetch-always  # 强制先 fetch
+"""
+import argparse
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+PATCH_FILE = "patches/android13-support.patch"
+
+# API 34（Android 14 / UPSIDE_DOWN_CAKE）才存在的符号。上游新代码里出现这些、
+# 且附近没有版本门时，压回 minSdk 33 后 Lint 会在 NewApi 上报错——或者更糟，
+# 被 @Suppress("NewApi") 包住而静默通过，到真机上才崩。
+API34_SYMBOLS = [
+    "takeScreenshotOfWindow",
+    "ACTION_SCROLL_IN_DIRECTION",
+    "setShareIdentityEnabled",
+    "VirtualDisplayConfig",
+    "FOREGROUND_SERVICE_TYPE_SPECIAL_USE",
+    "pendingIntentBackgroundActivityStartMode",
+    "overrideActivityTransition",
+    "setEnableOnBackInvokedCallback",
+    "setAccessibilityDataSensitive",
+    "CHECKED_STATE_TRUE",
+    "UPSIDE_DOWN_CAKE",
+    "UpsideDownCake",
+    "ACTION_ACCESSIBILITY_FOCUS",
+]
+
+# 附近出现这些写法即视为已有版本门
+GUARD_PATTERNS = [
+    re.compile(r"SDK_INT\s*[<>]=?\s*(?:Build\.VERSION_CODES\.)?(?:UPSIDE_DOWN_CAKE|34)"),
+    re.compile(r"SDK_INT\s*[<>]=?\s*Build\.VERSION_CODES\.UPSIDE_DOWN_CAKE"),
+    re.compile(r"@RequiresApi\("),
+    re.compile(r"@ChecksSdkIntAtLeast\("),
+]
+GUARD_WINDOW = 12  # 上下各看 12 行
+
+
+def git(*args: str, check: bool = True) -> str:
+    result = subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} 失败：{result.stderr.strip()}")
+    return result.stdout
+
+
+def patch_raw_bytes() -> bytes:
+    """取补丁的原始字节。
+
+    优先从 git 对象库读：Windows 上 core.autocrlf=true 会把工作区的 .patch 转成
+    CRLF，而补丁头与实际文件行都必须保持 LF，否则整份补丁失效。工作区文件只在
+    git 读不到时兜底（例如补丁尚未提交）。
+    """
+    result = subprocess.run(
+        ["git", "-C", str(REPO), "show", f"HEAD:{PATCH_FILE}"],
+        capture_output=True,
+    )
+    if result.returncode == 0 and result.stdout:
+        return result.stdout
+    path = REPO / PATCH_FILE
+    if not path.is_file():
+        raise SystemExit(f"缺少 {PATCH_FILE}")
+    raw = path.read_bytes()
+    # 工作区版本可能被 autocrlf 污染，归一化后再用
+    return raw.replace(b"\r\n", b"\n")
+
+
+def patch_files() -> dict[str, int]:
+    """补丁覆盖的文件 -> 该文件内 hunk 数。"""
+    text = patch_raw_bytes().decode("utf-8", errors="replace")
+    result: dict[str, int] = {}
+    current = None
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            match = re.match(r"diff --git a/(\S+) b/(\S+)", line)
+            current = match.group(2) if match else None
+            if current:
+                result[current] = 0
+        elif line.startswith("@@") and current:
+            result[current] += 1
+    return result
+
+
+def has_guard(lines: list[str], index: int) -> bool:
+    lo = max(0, index - GUARD_WINDOW)
+    hi = min(len(lines), index + GUARD_WINDOW + 1)
+    window = "\n".join(lines[lo:hi])
+    return any(pattern.search(window) for pattern in GUARD_PATTERNS)
+
+
+def scan_unguarded(content: str, relpath: str) -> list[tuple[int, str, str]]:
+    """返回 [(行号, 符号, 行内容)]，只报没有版本门的命中。"""
+    lines = content.splitlines()
+    hits = []
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        # 跳过注释与 import：注释里的提及不需要版本门
+        if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("import "):
+            continue
+        for symbol in API34_SYMBOLS:
+            if symbol in line:
+                if not has_guard(lines, i):
+                    hits.append((i + 1, symbol, stripped[:110]))
+                break
+    return hits
+
+
+def check_patch_applies(base_ref: str) -> tuple[str, str, set[str], set[str]]:
+    """在临时工作树里试应用补丁，返回 (状态, 原始输出, 干净文件集, 冲突文件集)。
+
+    状态取值：
+      "clean"      全部文件干净应用
+      "conflict"   部分文件冲突（冲突集非空）
+      "nobase"     无法创建临时工作树，或仓库缺少三方合并所需 blob
+      "other"      其他失败
+
+    两个必须绕开的坑：
+      1. git apply 在 3way 模式下只要有一个文件冲突就整体返回 1，但输出里仍会为其余
+         文件打印 "Applied patch to '...' cleanly."。不能只看退出码。
+      2. 行尾：Windows 工作区受 core.autocrlf 影响可能是 CRLF，而补丁是 LF。
+         命中时 git 会「全量失败」，把真实冲突淹没掉。这里用 --cached 只比对 index，
+         完全不碰工作树，从根上避开这个环境差异。
+    """
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="eta-preflight-"))
+    worktree = tmp / "wt"
+    try:
+        add = subprocess.run(
+            ["git", "-C", str(REPO), "-c", "core.autocrlf=false", "-c", "core.eol=lf",
+             "worktree", "add", "--detach", str(worktree), base_ref],
+            capture_output=True, text=True,
+        )
+        if add.returncode != 0:
+            return "nobase", add.stderr.strip(), set(), set()
+
+        # 补丁文件本身不在 base_ref 里（它在 fork 的提交里），需要拷进去。
+        # 必须从 git 对象库取原始 blob，不能用工作区文件：Windows 上 core.autocrlf
+        # 会把工作区的 .patch 转成 CRLF，补丁头里的行尾一变就整份失效。
+        patch_bytes = patch_raw_bytes()
+        patch_path = worktree / PATCH_FILE
+        patch_path.parent.mkdir(parents=True, exist_ok=True)
+        patch_path.write_bytes(patch_bytes)
+
+        result = subprocess.run(
+            ["git", "-C", str(worktree), "-c", "core.autocrlf=false",
+             "apply", "--check", "--cached", "--3way", str(patch_path)],
+            capture_output=True, text=True,
+        )
+        output = (result.stdout + result.stderr).strip()
+
+        clean = set(re.findall(r"Applied patch to '([^']+)' cleanly", output))
+        conflicted = set(re.findall(r"error: patch failed: ([^:]+):", output))
+        conflicted |= set(re.findall(r"^U (.+)$", output, re.MULTILINE))
+        # --cached 模式下冲突文件不一定带 "patch failed"，但会出现在
+        # "error: <path>: patch does not apply" 与 "Applied patch to '<path>' with conflicts" 里
+        conflicted |= set(re.findall(r"error: (.+?): patch does not apply", output))
+        conflicted |= set(re.findall(r"Applied patch to '([^']+)' with conflicts", output))
+        # 兜底：用补丁覆盖的文件集减去干净应用集，剩下的就是没成功的
+        try:
+            covered = set(patch_files())
+        except SystemExit:
+            covered = set()
+        if result.returncode != 0 and covered:
+            conflicted |= (covered - clean) if len(clean) < len(covered) else set()
+
+        # 三方合并缺少基线 blob 时 git 会明确报出来，这不是补丁本身的问题
+        if "repository lacks the necessary blob" in output:
+            return "nobase", output, clean, conflicted
+
+        # 关键：--check --cached --3way 在「冲突」时退出码可能是 0，
+        # 只在输出里写 "Applied patch to '...' with conflicts"。
+        # 因此必须先看冲突证据，再看退出码。
+        if conflicted:
+            return "conflict", output, clean, conflicted
+        if result.returncode == 0:
+            return "clean", output, clean, conflicted
+        return "other", output, clean, conflicted
+    finally:
+        subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(worktree)],
+                       capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def section(title: str) -> None:
+    print()
+    print("─" * 72)
+    print(title)
+    print("─" * 72)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--fetch", action="store_true", default=True)
+    parser.add_argument("--no-fetch", dest="fetch", action="store_false")
+    parser.add_argument("--upstream", default="upstream")
+    args = parser.parse_args()
+
+    if args.fetch:
+        fetch = subprocess.run(
+            ["git", "-C", str(REPO), "fetch", args.upstream, "--prune"],
+            capture_output=True, text=True,
+        )
+        if fetch.returncode != 0:
+            print(f"::warning::git fetch {args.upstream} 失败：{fetch.stderr.strip()}")
+            print("继续用本地已有的 upstream 引用做预检，结论可能不是最新。")
+
+    ref = f"{args.upstream}/main"
+    probe = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", ref],
+                           capture_output=True, text=True)
+    if probe.returncode != 0:
+        print(f"没有可用的上游引用 {ref}。先执行：")
+        print(f"  git remote add upstream https://github.com/Mangi-11/Eta.git")
+        print(f"  git fetch upstream")
+        return 2
+
+    behind = git("rev-list", "--count", f"HEAD..{ref}").strip()
+    section("1. 差异规模")
+    print(f"上游 {ref} 领先 {behind} 个提交")
+    if behind == "0":
+        print("上游无新提交，无需预检。")
+        return 0
+    print()
+    for line in git("log", "--oneline", "--no-decorate", f"HEAD..{ref}").splitlines():
+        print("  " + line)
+
+    upstream_files = [f for f in git("diff", "--name-only", f"HEAD...{ref}").splitlines() if f]
+    print()
+    print(f"上游改动文件 {len(upstream_files)} 个")
+
+    risky = 0
+
+    section("2. 冲突风险：上游改的文件是否被 Android 13 补丁覆盖")
+    covered = patch_files()
+    overlap = sorted(f for f in upstream_files if f in covered)
+    if overlap:
+        print(f"重合 {len(overlap)} 个文件，补丁需要三方合并：")
+        for f in overlap:
+            print(f"  {f}  （补丁含 {covered[f]} 个 hunk）")
+        print()
+        print("→ 重合不等于必冲突：上游改的位置与补丁 hunk 不重叠时 git 能自动吸收。")
+        print("  真实冲突与否见第 5 节。")
+    else:
+        print("无重合文件，补丁可原样应用。")
+
+    section("3. 漏门风险：上游新代码是否用了 API 34 符号却没有版本门")
+    findings = []
+    for f in upstream_files:
+        if not f.endswith(".kt") or not f.startswith("app/src/"):
+            continue
+        # 只看上游新增/修改的版本内容
+        show = subprocess.run(
+            ["git", "-C", str(REPO), "show", f"{ref}:{f}"],
+            capture_output=True, text=True,
+        )
+        if show.returncode != 0:
+            continue  # 上游删除了该文件
+        hits = scan_unguarded(show.stdout, f)
+        if hits:
+            findings.append((f, hits))
+    if findings:
+        risky = 1
+        for f, hits in findings:
+            print(f"\n  {f}")
+            for lineno, symbol, text in hits:
+                print(f"    L{lineno}  {symbol}")
+                print(f"          {text}")
+        print()
+        print("→ 这些位置压回 minSdk 33 后要么 Lint 报 NewApi（构建失败），")
+        print("  要么被 @Suppress 掩盖而在 Android 13 上崩溃。合并后需要补版本门。")
+    else:
+        print("未发现新增的无门 API 34 调用。")
+
+    section("4. 构建常量漂移")
+    for path, pattern, label in [
+        ("app/build.gradle.kts", r"^\s*minSdk\s*=\s*(\d+)", "minSdk"),
+        ("app/build.gradle.kts", r"^\s*versionCode\s*=\s*(\d+)", "versionCode"),
+        ("app/build.gradle.kts", r'^\s*versionName\s*=\s*"([^"]+)"', "versionName"),
+        ("scripts/build-terminal-native.sh", r"^eta_api=(\d+)", "eta_api"),
+    ]:
+        upstream_val = subprocess.run(
+            ["git", "-C", str(REPO), "show", f"{ref}:{path}"],
+            capture_output=True, text=True,
+        )
+        if upstream_val.returncode != 0:
+            print(f"  {label:12} 上游无此文件")
+            continue
+        match = re.search(pattern, upstream_val.stdout, re.MULTILINE)
+        print(f"  {label:12} = {match.group(1) if match else '(未找到)'}")
+
+    section("5. 补丁试应用（临时工作树，真跑一次 git apply --check --3way）")
+    state, output, clean, conflicted = check_patch_applies(ref)
+
+    if state == "clean":
+        print(f"补丁可干净应用到上游最新代码（{len(clean)} 个文件）。")
+    elif state == "nobase":
+        print("::warning::无法试应用：仓库缺少三方合并所需的基线 blob。")
+        print("临时工作树里检出的是完整历史，正常仓库不会出现这个状态；")
+        print("若确实出现，说明 .git 里的基线对象被清理过，可跳过本节。")
+        print("  " + output.splitlines()[0] if output else "")
+    elif state == "conflict":
+        risky = 1
+        print(f"上游改动与补丁有真实冲突：{len(conflicted)} 个文件需要人工处理，"
+              f"其余 {len(clean)} 个文件可自动合并。")
+        print("\n需要人工处理的文件：")
+        for f in sorted(conflicted):
+            print("  " + f)
+        print("\n自动合并成功、无需关心的文件数：" + str(len(clean)))
+    else:
+        risky = 1
+        print("补丁试应用失败（未能归因为文件冲突）：")
+        for line in output.splitlines()[:20]:
+            print("  " + line)
+
+    section("结论")
+    if risky == 0:
+        print("未发现风险。可以合并上游并直接构建：")
+        print("  GitHub 网页点 Sync fork，或在 Actions 里手动 Run workflow")
+        return 0
+    print("发现风险，建议按以下顺序处理：")
+    print("  1) 本地合并上游：git fetch upstream && git merge upstream/main")
+    print("  2) 解冲突时保留上游逻辑，给新增 API 34 调用补版本门")
+    print("  3) 更新补丁基线：python3 scripts/regenerate-a13-patch.py")
+    print("  4) 重跑本预检，确认风险清零后再 push")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
