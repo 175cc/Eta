@@ -29,7 +29,7 @@ python scripts\preflight-upstream.py
 
 ## 有风险时的流程
 
-预检退出码为 1 时会列出具体文件和原因，按下面顺序处理：
+预检退出码为 1 时会列出具体文件和原因，按下面顺序处理；退出码为 2 表示 fetch、remote 或引用不可用，不能把旧缓存结果当作最新结论。默认命令会先 fetch，如需明确使用缓存版本才传 `--no-fetch`：
 
 ```powershell
 # 1. 本地合并上游

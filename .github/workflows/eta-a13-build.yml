@@ -108,8 +108,8 @@ jobs:
           echo "版本名=${version_name} 上游版本=${upstream_version} versionCode=${version_code}"
 
       # 拆开 APK 校验：Gradle 配置正确不代表产物正确——上游可能通过 AAR、
-# manifest merger 或 AGP 行为变化抬高 effective minSdk，也可能改掉 applicationId
-# 导致无法覆盖安装。这些只有 badging 才看得出。
+      # manifest merger 或 AGP 行为变化抬高 effective minSdk，也可能改掉 applicationId
+      # 导致无法覆盖安装。这些只有 badging 才看得出。
       - name: 校验 APK 产物
         id: verify_apk
         run: |
@@ -130,19 +130,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 退出码 0=通过，1=versionCode 回退（拦截），2=无法判断（首次发布等，不阻塞）
-          set +e
+          # 首次发布会由脚本识别并放行；其它读取失败与回退均 fail closed。
           python3 scripts/check-version-monotonic.py \
             "${{ steps.verify_apk.outputs.apk_version_code }}" \
             --repo "$GITHUB_REPOSITORY"
-          code=$?
-          set -e
-          if [[ "$code" -eq 1 ]]; then
-            exit 1
-          fi
-          if [[ "$code" -eq 2 ]]; then
-            echo "::warning::无法对照历史 versionCode，跳过单调性校验。"
-          fi
 
       - name: 上传 artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -169,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           release_tag=android13-latest
-          upstream_sha="$(git rev-parse --short HEAD)"
+          upstream_sha="$(git rev-parse HEAD)"
 
           if [[ -z "$VERSION_NAME" ]]; then
             echo "::error::未取到版本号，拒绝发布。"

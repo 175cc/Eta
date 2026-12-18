@@ -19,8 +19,8 @@
   2  无法完成预检（无 upstream remote、无网络等）
 
 用法：
-    python3 scripts/preflight-upstream.py                 # 预检
-    python3 scripts/preflight-upstream.py --fetch-always  # 强制先 fetch
+    python scripts\\preflight-upstream.py                 # 先 fetch 最新上游再预检
+    python scripts\\preflight-upstream.py --no-fetch     # 仅使用本地缓存的 upstream/main
 """
 import argparse
 import os
@@ -50,17 +50,15 @@ API34_SYMBOLS = [
     "CHECKED_STATE_TRUE",
     "UPSIDE_DOWN_CAKE",
     "UpsideDownCake",
-    "ACTION_ACCESSIBILITY_FOCUS",
 ]
 
-# 附近出现这些写法即视为已有版本门
+# 只把显式运行时 SDK_INT 判断当作保护门。
+# @RequiresApi 只是 API 合同/静态分析提示，不会自动阻止 Android 13 调用；
+# @ChecksSdkIntAtLeast 要看函数调用链，不能仅凭附近出现注解就判安全。
 GUARD_PATTERNS = [
-    re.compile(r"SDK_INT\s*[<>]=?\s*(?:Build\.VERSION_CODES\.)?(?:UPSIDE_DOWN_CAKE|34)"),
-    re.compile(r"SDK_INT\s*[<>]=?\s*Build\.VERSION_CODES\.UPSIDE_DOWN_CAKE"),
-    re.compile(r"@RequiresApi\("),
-    re.compile(r"@ChecksSdkIntAtLeast\("),
+    re.compile(r"Build\.VERSION\.SDK_INT\s*[<>]=?\s*(?:Build\.VERSION_CODES\.)?(?:UPSIDE_DOWN_CAKE|34)"),
 ]
-GUARD_WINDOW = 12  # 上下各看 12 行
+GUARD_WINDOW = 12  # 在同一 diff hunk 上下各看 12 行；不跨函数文件范围取证
 
 
 def git(*args: str, check: bool = True) -> str:
@@ -107,27 +105,55 @@ def patch_files() -> dict[str, int]:
     return result
 
 
-def has_guard(lines: list[str], index: int) -> bool:
-    lo = max(0, index - GUARD_WINDOW)
-    hi = min(len(lines), index + GUARD_WINDOW + 1)
-    window = "\n".join(lines[lo:hi])
-    return any(pattern.search(window) for pattern in GUARD_PATTERNS)
+def scan_added_diff(diff_text: str) -> list[tuple[int, str, str]]:
+    """只检查 diff 新增行，同时把 hunk 上下文作为版本门证据。
 
-
-def scan_unguarded(content: str, relpath: str) -> list[tuple[int, str, str]]:
-    """返回 [(行号, 符号, 行内容)]，只报没有版本门的命中。"""
-    lines = content.splitlines()
+    返回 [(新文件行号, 符号, 行内容)]。删除行不算新风险；注释/import 不算调用点。
+    """
     hits = []
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        # 跳过注释与 import：注释里的提及不需要版本门
-        if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("import "):
-            continue
-        for symbol in API34_SYMBOLS:
-            if symbol in line:
-                if not has_guard(lines, i):
-                    hits.append((i + 1, symbol, stripped[:110]))
+    current_new_line = 0
+    hunk: list[tuple[str, bool, int]] = []
+
+    def scan_hunk() -> None:
+        if not hunk:
+            return
+        content = [entry[0] for entry in hunk]
+        for idx, (line, is_added, new_line_no) in enumerate(hunk):
+            if not is_added:
+                continue
+            stripped = line.strip()
+            if stripped.startswith("//") or stripped.startswith("*") or stripped.startswith("import "):
+                continue
+            for symbol in API34_SYMBOLS:
+                if symbol not in line:
+                    continue
+                lo = max(0, idx - GUARD_WINDOW)
+                hi = min(len(content), idx + GUARD_WINDOW + 1)
+                window = "\n".join(content[lo:hi])
+                if not any(pattern.search(window) for pattern in GUARD_PATTERNS):
+                    hits.append((new_line_no, symbol, stripped[:110]))
                 break
+
+    for line in diff_text.splitlines():
+        if line.startswith("@@"):
+            scan_hunk()
+            hunk = []
+            match = re.search(r"\+(\d+)", line)
+            current_new_line = int(match.group(1)) if match else 0
+            continue
+        if line.startswith("diff --git ") or line.startswith("index ") or line.startswith("---") or line.startswith("+++"):
+            continue
+        if line.startswith("\\"):
+            continue
+        if line.startswith("+"):
+            hunk.append((line[1:], True, current_new_line))
+            current_new_line += 1
+        elif line.startswith("-"):
+            hunk.append((line[1:], False, 0))
+        else:
+            hunk.append((line[1:] if line.startswith(" ") else line, False, current_new_line))
+            current_new_line += 1
+    scan_hunk()
     return hits
 
 
@@ -215,8 +241,9 @@ def section(title: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--fetch", action="store_true", default=True)
-    parser.add_argument("--no-fetch", dest="fetch", action="store_false")
+    parser.add_argument("--no-fetch", dest="fetch", action="store_false",
+                        help="使用本地已缓存的 upstream/main，不访问网络")
+    parser.set_defaults(fetch=True)
     parser.add_argument("--upstream", default="upstream")
     args = parser.parse_args()
 
@@ -226,8 +253,10 @@ def main() -> int:
             capture_output=True, text=True,
         )
         if fetch.returncode != 0:
-            print(f"::warning::git fetch {args.upstream} 失败：{fetch.stderr.strip()}")
-            print("继续用本地已有的 upstream 引用做预检，结论可能不是最新。")
+            print(f"无法更新上游 {args.upstream}：{fetch.stderr.strip()}")
+            print("为避免把旧引用误当最新结果，本次停止预检。检查网络后重试；")
+            print("若明确要检查缓存版本，使用 --no-fetch。")
+            return 2
 
     ref = f"{args.upstream}/main"
     probe = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", ref],
@@ -279,7 +308,14 @@ def main() -> int:
         )
         if show.returncode != 0:
             continue  # 上游删除了该文件
-        hits = scan_unguarded(show.stdout, f)
+        # 只扫描上游新引入/修改的行。既有的 28 个 API 34 位置不应每次都重复报警，
+        # 否则预检无法区分"上游新风险"与"当前适配基线"。
+        diff = subprocess.run(
+            ["git", "-C", str(REPO), "diff", "--unified=12", "--no-ext-diff",
+             f"HEAD...{ref}", "--", f],
+            capture_output=True, text=True,
+        )
+        hits = scan_added_diff(diff.stdout)
         if hits:
             findings.append((f, hits))
     if findings:
