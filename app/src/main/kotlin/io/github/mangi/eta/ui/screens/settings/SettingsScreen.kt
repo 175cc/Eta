@@ -673,7 +673,7 @@ private fun SettingsPageContent(
                         }
                     },
                 )
-                if (prefs != null || hasConnectedFramework) {
+                if (AccessibilityProtectionClient.isSupported() && (prefs != null || hasConnectedFramework)) {
                     SwitchPreference(
                         title = stringResource(R.string.ui_enforce_accessibility_55e838),
                         summary = stringResource(R.string.settings_enforce_accessibility_summary),

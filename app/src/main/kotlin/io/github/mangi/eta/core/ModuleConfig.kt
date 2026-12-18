@@ -5,6 +5,10 @@ internal object ModuleConfig {
     const val HOT_PATH_LOG_WINDOW_MS = 60_000L
 
     const val GOOGLE_PACKAGE = "com.google.android.googlequicksearchbox"
+    /**
+     * LSPosed 增强的目标包名固定指向发版包：Hook 侧校验的是发版进程的调用方身份，
+     * Debug 测试包（applicationIdSuffix=.test）不参与系统级增强。
+     */
     const val ETA_PACKAGE = "io.github.mangi.eta"
     const val COLOROS_MEMORY_PACKAGE = "com.oplus.aimemory"
     const val XIAOAI_PACKAGE = "com.miui.voiceassist"

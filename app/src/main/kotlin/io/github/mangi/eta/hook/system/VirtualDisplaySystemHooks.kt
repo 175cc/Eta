@@ -2,7 +2,9 @@ package io.github.mangi.eta.hook.system
 
 import android.hardware.display.VirtualDisplayConfig
 import android.os.Binder
+import android.os.Build
 import android.view.Display
+import androidx.annotation.RequiresApi
 import io.github.libxposed.api.XposedModule
 import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
 import io.github.mangi.eta.config.Prefs
@@ -43,6 +45,15 @@ internal object VirtualDisplaySystemHooks {
     }
 
     private fun installDisplayManagerHooks(module: XposedModule, hooks: HookRegistrar, classLoader: ClassLoader) {
+        // VirtualDisplayConfig、受信任标志与 OWN_FOCUS 组合自 API 34 起存在；Android 13 不做系统级增强。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            hooks.skipped(
+                id = "system.virtual-display-create",
+                description = "DisplayManagerService.createVirtualDisplay",
+                detail = "Android 13 不支持后台受信任虚拟屏，跳过系统级增强",
+            )
+            return
+        }
         val dmsClass = HookSupport.findClassOrNull(classLoader, DMS_CLASS)
         val binderClass = HookSupport.findClassOrNull(classLoader, DMS_BINDER_CLASS)
         val createMethod = binderClass?.let { clazz ->
@@ -189,6 +200,7 @@ internal object VirtualDisplaySystemHooks {
     }
 
     @android.annotation.SuppressLint("WrongConstant")
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     private fun upgradeVirtualDisplayConfig(config: VirtualDisplayConfig): VirtualDisplayConfig? {
         if (config.name != CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME) return null
         return runCatching {

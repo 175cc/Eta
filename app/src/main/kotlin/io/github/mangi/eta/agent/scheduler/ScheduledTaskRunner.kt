@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.scheduler
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.os.Build
 import android.os.PowerManager
 import io.github.mangi.eta.EtaApp
 import io.github.mangi.eta.R
@@ -11,6 +12,7 @@ import io.github.mangi.eta.agent.runtime.AgentExecutionService
 import io.github.mangi.eta.agent.runtime.archive.AgentExternalArchivePayload
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeClient
 import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
+import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
 import io.github.mangi.eta.config.Prefs
 import io.github.mangi.eta.core.AndroidAgentLogger
 import io.github.mangi.eta.core.AppStrings
@@ -580,7 +582,8 @@ internal object ScheduledTaskRunner {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val isLocked = keyguard?.isKeyguardLocked == true
         if (!isLocked) return false
-        val virtualDisplayPossible = Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED) &&
+        val virtualDisplayPossible = CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT) &&
+            Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED) &&
             (RootAccess.isGranted || EtaApp.serviceInstance != null)
         return !virtualDisplayPossible
     }

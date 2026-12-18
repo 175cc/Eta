@@ -40,8 +40,17 @@ android {
 
     defaultConfig {
         applicationId = "io.github.mangi.eta"
-        minSdk = 34
+        // Android 13（API 33）为最低支持版本；API 34 专属能力在运行时按版本降级。
+        minSdk = 33
         targetSdk = 37
+
+        // 签名权限名与 Provider authority 是全局唯一资源，默认与发版包名一致；
+        // Debug 测试包在 buildTypes 中覆盖为 .test 派生值，避免同机安装冲突。
+        manifestPlaceholders["etaPermissionPrefix"] = "io.github.mangi.eta"
+        manifestPlaceholders["etaHealthAuthority"] = "io.github.mangi.eta.accessibility.health"
+        buildConfigField("String", "ETA_PERMISSION_PREFIX", "\"io.github.mangi.eta\"")
+        buildConfigField("String", "ETA_HEALTH_AUTHORITY", "\"io.github.mangi.eta.accessibility.health\"")
+
         // versionCode 规则：yyyyMMdd + 两位当日序号（01 起），发版时随 versionName 一起手动递增。
         versionCode = 2026121601
         versionName = "4.0.2"
@@ -65,6 +74,14 @@ android {
 
     buildTypes {
         debug {
+            // 测试包使用独立 applicationId，可与已安装的发版包共存，互不覆盖。
+            applicationIdSuffix = ".test"
+            // 签名权限名与 Provider authority 是全局唯一资源，必须随包名派生，
+            // 否则与同机发版包冲突（INSTALL_FAILED_DUPLICATE_PERMISSION / authority 抢占）。
+            manifestPlaceholders["etaPermissionPrefix"] = "io.github.mangi.eta.test"
+            manifestPlaceholders["etaHealthAuthority"] = "io.github.mangi.eta.test.accessibility.health"
+            buildConfigField("String", "ETA_PERMISSION_PREFIX", "\"io.github.mangi.eta.test\"")
+            buildConfigField("String", "ETA_HEALTH_AUTHORITY", "\"io.github.mangi.eta.test.accessibility.health\"")
             // 版本名带构建类型标记，设置页与 APK 文件名据此区分 Debug 包
             versionNameSuffix = "-debug" + buildMetadataSuffix
             isMinifyEnabled = false

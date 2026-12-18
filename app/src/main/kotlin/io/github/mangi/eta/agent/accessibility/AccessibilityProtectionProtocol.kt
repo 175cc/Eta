@@ -2,12 +2,16 @@ package io.github.mangi.eta.agent.accessibility
 
 import android.net.Uri
 import android.os.Bundle
+import io.github.mangi.eta.BuildConfig
 
 /**
  * Eta App 与 system_server 无障碍保护后端之间的最小协议。
  *
  * 控制广播由 signature 权限、协议版本和发送者 UID 共同校验；健康检查 Provider
  * 只接受 system UID。协议不授予 App 写 Secure Settings 的能力。
+ *
+ * 权限名与 Provider authority 是全局唯一资源，随构建变体派生（见 build.gradle.kts），
+ * 保证 Debug 测试包与发版包可在同机共存。
  */
 internal object AccessibilityProtectionProtocol {
     const val VERSION = 1
@@ -16,8 +20,10 @@ internal object AccessibilityProtectionProtocol {
         "io.github.mangi.eta.action.SET_ACCESSIBILITY_PROTECTION"
     const val ACTION_RECOVER =
         "io.github.mangi.eta.action.RECOVER_ACCESSIBILITY_SERVICE"
-    const val PERMISSION =
-        "io.github.mangi.eta.permission.CONTROL_ACCESSIBILITY_PROTECTION"
+
+    /** 原型：`<applicationId>.permission.CONTROL_ACCESSIBILITY_PROTECTION`。 */
+    val PERMISSION: String =
+        BuildConfig.ETA_PERMISSION_PREFIX + ".permission.CONTROL_ACCESSIBILITY_PROTECTION"
     const val RECEIVER_PACKAGE = "android"
 
     const val EXTRA_PROTOCOL_VERSION = "protocol_version"
@@ -30,7 +36,8 @@ internal object AccessibilityProtectionProtocol {
     const val SETTING_NAME = "eta_accessibility_protection_enabled"
     const val DEFAULT_ENABLED = false
 
-    const val HEALTH_AUTHORITY = "io.github.mangi.eta.accessibility.health"
+    /** 原型：`<applicationId>.accessibility.health`。 */
+    val HEALTH_AUTHORITY: String = BuildConfig.ETA_HEALTH_AUTHORITY
     const val HEALTH_METHOD = "accessibility_health"
     const val VIRTUAL_DISPLAY_SURFACE_METHOD = "virtual_display_surface"
     const val EXTRA_SURFACE_TOKEN = "surface_token"

@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.view.WindowManager
@@ -88,6 +89,10 @@ internal class AccessibilityScreenshotCapturer(
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
+            return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
+        }
+        // Android 13 没有逐窗口截图接口；不能用全屏截图绕过入口包与 Eta 浮层排除合同。
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
         }
         val startedAt = SystemClock.elapsedRealtime()
