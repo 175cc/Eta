@@ -1,14 +1,24 @@
 name: Eta Build (Android 13)
 
-# 用法：在 GitHub 上点 "Sync fork" 把上游合并进 main，然后在 Actions 里手动运行本
-# workflow，产出的 Debug APK 自动发布到固定 Release。
+# 用法：在 GitHub 上点 "Sync fork" 把上游合并进 main，然后本 workflow 自动开跑
+# （也可在 Actions 里手动 Run workflow），产出的 Debug APK 自动发布到固定 Release。
 #
 # 为什么单独建一个 workflow 文件而不是改上游的 android-release.yml：
 # 本仓库对 main 只做"新增文件"，不修改任何上游已有的文件，Sync fork 永远可以快进
-# 合并、不会出现"Unable to sync fork: merge conflicts"。
+# 合并、不会出现 "Unable to sync fork: merge conflicts"。
+# 上游自带的 android-release.yml 与 pr-check.yml 已在本 fork 里手动禁用——它们依赖
+# 签名 Secrets，在 fork 里必然失败，留着只会让 Actions 列表持续报红。
 #
 # Android 13 适配在构建期以补丁 + 脚本的形式压到工作区，不提交、不推送：
 # 仓库内容与上游保持一致，产物带上 minSdk 33。
+#
+# 失败面与防护：
+#   上游改 minSdk/eta_api      -> replay-android13.py 压回 33
+#   上游改源码里的 API 34 调用 -> patches 三方合并，冲突时明确列出文件与处置步骤
+#   上游改 JDK / compileSdk    -> setup-build-a13 从项目配置推导，不写死版本
+#   上游改 native 打包清单     -> pack_native.py 从 build-terminal-native.sh 解析
+#   配置对了但产物不对         -> verify-apk.sh 拆 APK 校验 minSdk / 包名 / 原生库
+#   上游回滚 versionCode       -> check-version-monotonic.py 在发布前拦截
 
 on:
   workflow_dispatch:
@@ -21,7 +31,9 @@ permissions:
 
 concurrency:
   group: eta-a13-build-${{ github.ref }}
-  cancel-in-progress: true
+  # 不取消进行中的构建：发布步骤先上传新资产再修剪旧资产，但若中途被 SIGTERM
+  # 仍可能留下半新半旧的状态。宁可让多次构建排队，也不让发布被打断。
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -42,8 +54,10 @@ jobs:
       - name: 应用 Android 13 支持
         uses: ./.github/actions/apply-android13
 
+      # 与上游 setup-build 的区别：JDK 与 SDK platform 从项目配置推导，不写死。
+      # 上游升级工具链后 fork 无需改 YAML。
       - name: 配置构建环境
-        uses: ./.github/actions/setup-build
+        uses: ./.github/actions/setup-build-a13
 
       # Lint 是唯一的质量门：minSdk 压到 33 后，任何未加版本门的 API 34 调用都会报
       # NewApi 错误。适配漏补时会在这里失败，而不是产出一个装得上、在 13 上必崩的包。
@@ -93,6 +107,43 @@ jobs:
           echo "version_code=${version_code}" >> "$GITHUB_OUTPUT"
           echo "版本名=${version_name} 上游版本=${upstream_version} versionCode=${version_code}"
 
+      # 拆开 APK 校验：Gradle 配置正确不代表产物正确——上游可能通过 AAR、
+# manifest merger 或 AGP 行为变化抬高 effective minSdk，也可能改掉 applicationId
+# 导致无法覆盖安装。这些只有 badging 才看得出。
+      - name: 校验 APK 产物
+        id: verify_apk
+        run: |
+          set -euo pipefail
+          APK_VERIFY_OUTPUT="$RUNNER_TEMP/apk-verify.txt" \
+            bash scripts/verify-apk.sh \
+              "${{ steps.apk.outputs.path }}" \
+              33 \
+              io.github.mangi.eta
+          while IFS= read -r line; do
+            echo "$line" >> "$GITHUB_OUTPUT"
+          done < "$RUNNER_TEMP/apk-verify.txt"
+
+      # 覆盖安装要求 versionCode 不小于已装版本。上游回滚或改编码规则时会静默违反，
+      # 用户在手机上看到"应用未安装"，而 CI 是绿的。这里把检查前移到发布前。
+      - name: 校验 versionCode 单调性
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 退出码 0=通过，1=versionCode 回退（拦截），2=无法判断（首次发布等，不阻塞）
+          set +e
+          python3 scripts/check-version-monotonic.py \
+            "${{ steps.verify_apk.outputs.apk_version_code }}" \
+            --repo "$GITHUB_REPOSITORY"
+          code=$?
+          set -e
+          if [[ "$code" -eq 1 ]]; then
+            exit 1
+          fi
+          if [[ "$code" -eq 2 ]]; then
+            echo "::warning::无法对照历史 versionCode，跳过单调性校验。"
+          fi
+
       - name: 上传 artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -114,7 +165,7 @@ jobs:
           # 版本号来自 output-metadata.json，即上游 app/build.gradle.kts 的 versionName；
           # 本文件不含任何硬编码版本号，上游升版后自动跟随。
           VERSION_NAME: ${{ steps.apk.outputs.version }}
-          VERSION_CODE: ${{ steps.apk.outputs.version_code }}
+          VERSION_CODE: ${{ steps.verify_apk.outputs.apk_version_code }}
         run: |
           set -euo pipefail
           release_tag=android13-latest
@@ -145,13 +196,8 @@ jobs:
           printf '无法覆盖时先卸载原版（会清空应用数据），或自行用原版证书重签。\n' >> "$notes_file"
 
           if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            # 清掉上一次构建留下的旧版本资产，只保留本次版本 + 固定别名
-            while IFS= read -r old; do
-              [[ -z "$old" ]] && continue
-              [[ "$old" == "$asset_name" || "$old" == "Eta-android13-debug.apk" ]] && continue
-              gh release delete-asset "$release_tag" "$old" --repo "$GITHUB_REPOSITORY" --yes || true
-            done < <(gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" \
-                       --json assets --jq '.assets[].name')
+            # 先上传新资产，再修剪旧资产：顺序反过来的话，修剪后上传失败会让 Release
+            # 处于「旧包已删、新包未到」的空状态，下载链接全部 404。
             gh release upload "$release_tag" \
               "$RUNNER_TEMP/$asset_name" "$RUNNER_TEMP/Eta-android13-debug.apk" \
               --repo "$GITHUB_REPOSITORY" --clobber
@@ -160,6 +206,13 @@ jobs:
               --title "Eta ${VERSION_NAME} Android 13 修复版" \
               --notes-file "$notes_file" \
               --latest
+            # 新资产确认存在后再清理旧版本，只保留本次版本 + 固定别名
+            while IFS= read -r old; do
+              [[ -z "$old" ]] && continue
+              [[ "$old" == "$asset_name" || "$old" == "Eta-android13-debug.apk" ]] && continue
+              gh release delete-asset "$release_tag" "$old" --repo "$GITHUB_REPOSITORY" --yes || true
+            done < <(gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" \
+                       --json assets --jq '.assets[].name')
           else
             gh release create "$release_tag" \
               "$RUNNER_TEMP/$asset_name" "$RUNNER_TEMP/Eta-android13-debug.apk" \

@@ -58,6 +58,13 @@ runs:
           echo "::error::native 归档内含 CRLF，设备端解包会失败。"
           exit 1
         fi
+        # 补丁留下冲突标记时，Gradle 要到编译 Kotlin 才报 "Expecting..."，
+        # 位置与原因相距很远。这里提前拦截。
+        if git grep -q -E '^(<<<<<<<|=======|>>>>>>>)' -- app/src/main/kotlin app/src/test/kotlin 2>/dev/null; then
+          echo "::error::源码中仍有冲突标记，补丁未完全应用："
+          git grep -l -E '^(<<<<<<<|=======|>>>>>>>)' -- app/src/main/kotlin app/src/test/kotlin | sed 's/^/  /'
+          exit 1
+        fi
         # 版本门补丁没打上时这里会命中：git apply 成功但文件内容仍是上游版
         for pair in \
           'app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt|fun supportsBackgroundDisplay' \
