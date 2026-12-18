@@ -12,7 +12,8 @@ runs:
     # 改同一处时留冲突标记，本步骤失败并给出文件清单，避免产出「装得上但 13 必崩」的包。
     - name: 应用源码版本门补丁
       shell: bash
-      run: ./scripts/apply-android13-patch.sh patches/android13-support.patch
+      # 显式用 bash 调用：仓库由 Windows 提交，可执行位不可靠，不能依赖 ./x.sh
+      run: bash scripts/apply-android13-patch.sh patches/android13-support.patch
 
     # 四个机械项：minSdk、eta_api、占位符、-Xmx3g，以及重建 native 归档。
     - name: 重放构建常量并重建 native 归档
