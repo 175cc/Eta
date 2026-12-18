@@ -14,7 +14,7 @@
 | 差异规模 | 上游新增多少提交、动了哪些文件 | — |
 | 冲突风险 | 上游改的文件是否与补丁覆盖的文件重合 | 构建时补丁打不上 |
 | 漏门风险 | 上游新代码是否用了 API 34 符号却无版本门 | Lint 报 NewApi，或 Android 13 上崩溃 |
-| 构建常量 | 上游是否抬高 minSdk / eta_api / versionCode | 产物装不上 Android 13 |
+| 构建常量 | 上游是否抬高 minSdk / eta_api / versionCode，重放脚本的结构前提是否还在 | 重放脚本报错退出，构建失败 |
 | 补丁试应用 | 在临时工作树里真跑一次 `git apply --check --3way` | 精确列出冲突文件 |
 
 ## 日常流程（无风险时）
@@ -29,18 +29,21 @@ python scripts\preflight-upstream.py
 
 ## 有风险时的流程
 
-预检退出码为 1 时会列出具体文件和原因，按下面顺序处理；退出码为 2 表示 fetch、remote 或引用不可用，不能把旧缓存结果当作最新结论。默认命令会先 fetch，如需明确使用缓存版本才传 `--no-fetch`：
+预检退出码为 1 时会列出具体文件和原因（含补丁冲突、漏门调用、重放前提缺失、无法验证补丁应用），按下面顺序处理；退出码为 2 表示 fetch、remote 或引用不可用，不能把旧缓存结果当作最新结论。默认命令会先 fetch，如需明确使用缓存版本才传 `--no-fetch`：
 
 ```powershell
-# 1. 本地合并上游
+# 1. 本地合并上游（fork 只新增文件，这一步通常本身无冲突）
 git fetch upstream
 git merge upstream/main
 
-# 2. 解冲突：保留上游新逻辑，同时给新增的 API 34 调用补版本门
-#    三种写法（详见 scripts/apply-android13-patch.sh 的说明）：
+# 2. 在合并结果上应用 Android 13 版本门补丁（冲突在这一步暴露）
+bash scripts/apply-android13-patch.sh patches/android13-support.patch
+#    若列出冲突文件：保留上游新逻辑，同时给新增的 API 34 调用补版本门
+#    三种写法（详见脚本提示）：
 #      a) 包一层 @ChecksSdkIntAtLeast(api = UPSIDE_DOWN_CAKE) 的 isSupported()
 #      b) if (Build.VERSION.SDK_INT < 34) 提前返回降级结果
 #      c) 双路径：>=34 走新 API，else 走 @Suppress("DEPRECATION") 旧 API
+#    解完：git add -- <冲突文件>
 
 # 3. 重放构建常量并重建 native 归档
 python scripts\replay-android13.py .
@@ -49,12 +52,19 @@ python scripts\pack_native.py .
 # 4. 以上游最新代码为新基线重建补丁，收窄后续冲突面
 python scripts\regenerate-a13-patch.py
 
-# 5. 重跑预检，确认风险清零
+# 5. 只提交补丁文件；适配后的源码 / gradle / 归档仅用于本地生成，全部丢弃，
+#    保持仓库对上游「只新增文件」，Sync fork 才能一直干净。
+#    git apply --3way 与 git add 会把适配结果写进暂存区，必须先取消暂存，
+#    否则 commit 会把 32 个源码文件一起提交。
+git reset -q -- .
+git add patches/android13-support.patch
+git commit -m "chore(sync): 合并上游并更新 Android 13 适配"
+git reset --hard HEAD
+
+# 6. 重跑预检，确认风险清零
 python scripts\preflight-upstream.py
 
-# 6. 提交并推送
-git add -A
-git commit -m "chore(sync): 合并上游并更新 Android 13 适配"
+# 7. 推送，Actions 自动按新补丁构建并发布
 git push origin main
 ```
 

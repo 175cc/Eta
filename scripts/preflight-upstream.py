@@ -8,14 +8,15 @@
   1. 差异规模     上游新增多少提交、动了哪些文件
   2. 冲突风险     上游改的文件是否与 Android 13 补丁覆盖的文件重合
   3. 漏门风险     上游新代码是否用了 API 34 专属符号、而附近没有 SDK_INT 版本门
-  4. 构建常量     上游是否抬高了 minSdk / eta_api / versionCode
+  4. 构建常量     上游是否抬高了 minSdk / eta_api / versionCode，
+                  以及 replay-android13.py 依赖的文件结构是否仍在
 
 以及最关键的第五项：
   5. 补丁试应用   在临时工作树里真跑一次 `git apply --check --3way`
 
 退出码：
   0  未发现风险，可以合并
-  1  发现冲突风险或漏门风险，需要人工介入
+  1  发现冲突 / 漏门 / 重放前提缺失风险，或无法验证补丁能应用，需要人工介入
   2  无法完成预检（无 upstream remote、无网络等）
 
 用法：
@@ -113,6 +114,7 @@ def scan_added_diff(diff_text: str) -> list[tuple[int, str, str]]:
     hits = []
     current_new_line = 0
     hunk: list[tuple[str, bool, int]] = []
+    in_hunk = False
 
     def scan_hunk() -> None:
         if not hunk:
@@ -135,13 +137,21 @@ def scan_added_diff(diff_text: str) -> list[tuple[int, str, str]]:
                 break
 
     for line in diff_text.splitlines():
+        # 文件头只在 hunk 之外才是头；hunk 内以 +++/--- 开头的是内容行（如 ++i、--flag），
+        # 按头部跳过会漏掉这类新增行。
+        if line.startswith("diff --git "):
+            scan_hunk()
+            hunk = []
+            in_hunk = False
+            continue
         if line.startswith("@@"):
             scan_hunk()
             hunk = []
+            in_hunk = True
             match = re.search(r"\+(\d+)", line)
             current_new_line = int(match.group(1)) if match else 0
             continue
-        if line.startswith("diff --git ") or line.startswith("index ") or line.startswith("---") or line.startswith("+++"):
+        if not in_hunk:
             continue
         if line.startswith("\\"):
             continue
@@ -230,6 +240,31 @@ def check_patch_applies(base_ref: str) -> tuple[str, str, set[str], set[str]]:
         subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(worktree)],
                        capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def replay_precondition_issues(gradle: str, terminal: str) -> list[str]:
+    """检查上游文件是否仍满足 replay-android13.py 的结构前提。
+
+    replay 在这些结构缺失时会直接报错退出，构建随之失败；预检提前指出来，
+    避免只给出「未发现风险」却在云端构建时才撞上。
+    """
+    issues = []
+    if not re.search(r"^[ \t]*minSdk[ \t]*=[ \t]*\d+", gradle, re.MULTILINE):
+        issues.append("app/build.gradle.kts 找不到 minSdk 赋值")
+    if "etaPermissionPrefix" not in gradle:
+        if not re.search(r"^[ \t]*targetSdk[ \t]*=[ \t]*\d+", gradle, re.MULTILINE):
+            issues.append("app/build.gradle.kts 需要插入占位符，但找不到 targetSdk 赋值")
+    if "applicationIdSuffix" in gradle:
+        issues.append("app/build.gradle.kts 出现 applicationIdSuffix，replay 会拒绝继续")
+    if "可直接覆盖安装到已装发版包" not in gradle:
+        if not re.search(r"^[ \t]*debug[ \t]*\{", gradle, re.MULTILINE):
+            issues.append("app/build.gradle.kts 找不到 debug { } 块")
+    if "-Xmx3g" not in gradle:
+        if not re.search(r"^[ \t]*it\.jvmArgs\(", gradle, re.MULTILINE):
+            issues.append("app/build.gradle.kts 找不到 it.jvmArgs( 调用")
+    if not re.search(r"^eta_api=\d+", terminal, re.MULTILINE):
+        issues.append("scripts/build-terminal-native.sh 找不到 eta_api=<数字>")
+    return issues
 
 
 def section(title: str) -> None:
@@ -331,22 +366,41 @@ def main() -> int:
     else:
         print("未发现新增的无门 API 34 调用。")
 
-    section("4. 构建常量漂移")
-    for path, pattern, label in [
-        ("app/build.gradle.kts", r"^\s*minSdk\s*=\s*(\d+)", "minSdk"),
-        ("app/build.gradle.kts", r"^\s*versionCode\s*=\s*(\d+)", "versionCode"),
-        ("app/build.gradle.kts", r'^\s*versionName\s*=\s*"([^"]+)"', "versionName"),
-        ("scripts/build-terminal-native.sh", r"^eta_api=(\d+)", "eta_api"),
-    ]:
-        upstream_val = subprocess.run(
+    section("4. 构建常量漂移与重放前提")
+
+    def show_upstream(path: str) -> str | None:
+        result = subprocess.run(
             ["git", "-C", str(REPO), "show", f"{ref}:{path}"],
             capture_output=True, text=True,
         )
-        if upstream_val.returncode != 0:
+        return result.stdout if result.returncode == 0 else None
+
+    gradle_text = show_upstream("app/build.gradle.kts")
+    terminal_text = show_upstream("scripts/build-terminal-native.sh")
+    for text, pattern, label in [
+        (gradle_text, r"^\s*minSdk\s*=\s*(\d+)", "minSdk"),
+        (gradle_text, r"^\s*versionCode\s*=\s*(\d+)", "versionCode"),
+        (gradle_text, r'^\s*versionName\s*=\s*"([^"]+)"', "versionName"),
+        (terminal_text, r"^eta_api=(\d+)", "eta_api"),
+    ]:
+        if text is None:
             print(f"  {label:12} 上游无此文件")
             continue
-        match = re.search(pattern, upstream_val.stdout, re.MULTILINE)
+        match = re.search(pattern, text, re.MULTILINE)
         print(f"  {label:12} = {match.group(1) if match else '(未找到)'}")
+
+    if gradle_text is None or terminal_text is None:
+        replay_issues = ["缺少 app/build.gradle.kts 或 scripts/build-terminal-native.sh，replay 无法执行"]
+    else:
+        replay_issues = replay_precondition_issues(gradle_text, terminal_text)
+    if replay_issues:
+        risky = 1
+        print("\n  上游结构变化会让构建期重放脚本失败：")
+        for issue in replay_issues:
+            print("    - " + issue)
+        print("  → 合并后需先调整 scripts/replay-android13.py 适配新结构。")
+    else:
+        print("  重放前提完整：minSdk / targetSdk / debug 块 / jvmArgs / eta_api 均可定位。")
 
     section("5. 补丁试应用（临时工作树，真跑一次 git apply --check --3way）")
     state, output, clean, conflicted = check_patch_applies(ref)
@@ -354,10 +408,13 @@ def main() -> int:
     if state == "clean":
         print(f"补丁可干净应用到上游最新代码（{len(clean)} 个文件）。")
     elif state == "nobase":
+        risky = 1
         print("::warning::无法试应用：仓库缺少三方合并所需的基线 blob。")
-        print("临时工作树里检出的是完整历史，正常仓库不会出现这个状态；")
-        print("若确实出现，说明 .git 里的基线对象被清理过，可跳过本节。")
-        print("  " + output.splitlines()[0] if output else "")
+        print("本次无法证明补丁能应用到上游最新代码，不能当作「未发现风险」。")
+        print("请补全历史对象（重新 clone 或 git fetch --unshallow）后重跑预检；")
+        print("若确需跳过，合并后必须按第 2 步手动应用补丁并确认无冲突。")
+        if output:
+            print("  " + output.splitlines()[0])
     elif state == "conflict":
         risky = 1
         print(f"上游改动与补丁有真实冲突：{len(conflicted)} 个文件需要人工处理，"

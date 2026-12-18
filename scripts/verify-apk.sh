@@ -27,8 +27,8 @@ if [[ -z "$sdk_root" ]]; then
   exit 1
 fi
 
-# 取 build-tools 里版本最高的 aapt2
-aapt2="$(find "$sdk_root/build-tools" -type f -name aapt2 2>/dev/null | sort -V | tail -n 1)"
+# 取 build-tools 里版本最高的 aapt2（同时兼容 Windows 的 aapt2.exe）
+aapt2="$(find "$sdk_root/build-tools" -type f \( -name aapt2 -o -name aapt2.exe \) 2>/dev/null | sort -V | tail -n 1)"
 if [[ -z "$aapt2" ]]; then
   echo "::error::未找到 aapt2，无法校验产物。"
   exit 1
@@ -59,7 +59,8 @@ if [[ -z "$actual_abis" ]]; then
   failed=1
 fi
 
-# 包名从 metadata 读出（跟随上游），但必须仍是历史发版包名，否则无法覆盖安装原版。
+# 包名由调用方传入历史发版包名做固定校验，不跟随上游：一旦 applicationId 变了，
+# 产物会成为另一个应用，无法覆盖安装原版，必须人工确认。
 if [[ -n "$expect_pkg" && "$actual_pkg" != "$expect_pkg" ]]; then
   echo "::error::包名不符：期望 $expect_pkg，实际 $actual_pkg。上游若改了 applicationId，"
   echo "          产物会作为另一个应用安装，无法覆盖原版——需要人工确认意图。"

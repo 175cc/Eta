@@ -160,7 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           release_tag=android13-latest
-          upstream_sha="$(git rev-parse HEAD)"
+          head_sha="$(git rev-parse HEAD)"
 
           if [[ -z "$VERSION_NAME" ]]; then
             echo "::error::未取到版本号，拒绝发布。"
@@ -178,7 +178,7 @@ jobs:
           printf '**Android 13（API 33）修复版**，跟随 [Mangi-11/Eta](https://github.com/Mangi-11/Eta) 上游构建。\n\n' >> "$notes_file"
           printf -- '- 上游版本：`%s`（versionCode `%s`）\n' "$VERSION_NAME" "$VERSION_CODE" >> "$notes_file"
           printf -- '- 构建名：`%s`\n' "$APK_NAME" >> "$notes_file"
-          printf -- '- 上游提交：`%s`\n' "$upstream_sha" >> "$notes_file"
+          printf -- '- 构建提交（fork main）：`%s`\n' "$head_sha" >> "$notes_file"
           printf -- '- 最低系统：Android 13（API 33），API 34 专属能力在运行时降级\n' >> "$notes_file"
           printf -- '- 签名：Debug 签名，与原版发版包签名不同\n\n' >> "$notes_file"
           printf '下载：`%s`（固定直链 `Eta-android13-debug.apk` 指向同一份文件）\n\n' "$asset_name" >> "$notes_file"
@@ -208,7 +208,7 @@ jobs:
             gh release create "$release_tag" \
               "$RUNNER_TEMP/$asset_name" "$RUNNER_TEMP/Eta-android13-debug.apk" \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$upstream_sha" \
+              --target "$head_sha" \
               --title "Eta ${VERSION_NAME} Android 13 修复版" \
               --notes-file "$notes_file" \
               --latest

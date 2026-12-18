@@ -34,6 +34,8 @@ ANCHORS = {
         "fun isSupported",
     "app/src/main/kotlin/io/github/mangi/eta/agent/device/RootShellDeviceController.kt":
         "windowScreenshotSupported",
+    "app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt":
+        "UPSIDE_DOWN_CAKE",
 }
 
 
@@ -55,7 +57,7 @@ def main() -> int:
         print("\n先合并上游、解完冲突并运行 scripts/replay-android13.py，再执行本脚本。", file=sys.stderr)
         return 1
 
-    # 与 HEAD 求差：HEAD 此时应是纯上游提交
+    # 与 HEAD 求差：HEAD 此时应是合并上游后的提交（尚未包含本地适配改动）
     diff = subprocess.run(
         ["git", "-c", "core.quotepath=false", "diff", "--binary", "HEAD", "--", *PATHSPEC],
         cwd=REPO, capture_output=True,

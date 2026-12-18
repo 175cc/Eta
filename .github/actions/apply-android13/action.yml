@@ -60,9 +60,10 @@ runs:
         fi
         # 补丁留下冲突标记时，Gradle 要到编译 Kotlin 才报 "Expecting..."，
         # 位置与原因相距很远。这里提前拦截。
-        if git grep -q -E '^(<<<<<<<|=======|>>>>>>>)' -- app/src/main/kotlin app/src/test/kotlin 2>/dev/null; then
+        marker_paths=(app/src/main/kotlin app/src/test/kotlin app/src/main/AndroidManifest.xml)
+        if git grep -q -E '^(<<<<<<<|=======|>>>>>>>)' -- "${marker_paths[@]}" 2>/dev/null; then
           echo "::error::源码中仍有冲突标记，补丁未完全应用："
-          git grep -l -E '^(<<<<<<<|=======|>>>>>>>)' -- app/src/main/kotlin app/src/test/kotlin | sed 's/^/  /'
+          git grep -l -E '^(<<<<<<<|=======|>>>>>>>)' -- "${marker_paths[@]}" | sed 's/^/  /'
           exit 1
         fi
         # 版本门补丁没打上时这里会命中：git apply 成功但文件内容仍是上游版

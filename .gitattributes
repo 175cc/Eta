@@ -1,0 +1,4 @@
+# 构建期脚本与补丁必须按 LF 检出：Windows 上 core.autocrlf=true 会把工作区文件
+# 转成 CRLF，导致 bash 脚本报错、git apply 无法识别补丁。
+*.sh text eol=lf
+*.patch -text
