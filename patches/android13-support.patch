@@ -1,0 +1,1048 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 88145d38..c6163a68 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -37,11 +37,12 @@
+         tools:ignore="QueryAllPackagesPermission" />
+     <uses-permission android:name="android.permission.VIBRATE" />
+ 
++    <!-- 权限名全局唯一：随 applicationId 派生，Debug 测试包不会与发版包冲突。 -->
+     <permission
+-        android:name="io.github.mangi.eta.permission.CONTROL_ACCESSIBILITY_PROTECTION"
++        android:name="${etaPermissionPrefix}.permission.CONTROL_ACCESSIBILITY_PROTECTION"
+         android:protectionLevel="signature" />
+ 
+-    <uses-permission android:name="io.github.mangi.eta.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
++    <uses-permission android:name="${etaPermissionPrefix}.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
+ 
+     <queries>
+         <package android:name="com.google.android.googlequicksearchbox" />
+@@ -201,7 +202,7 @@
+ 
+         <provider
+             android:name=".agent.accessibility.AgentAccessibilityHealthProvider"
+-            android:authorities="io.github.mangi.eta.accessibility.health"
++            android:authorities="${etaHealthAuthority}"
+             android:exported="true"
+             android:grantUriPermissions="false"
+             android:permission="android.permission.MANAGE_ACCESSIBILITY" />
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionClient.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionClient.kt
+index 6516a9a1..0bef3872 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionClient.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionClient.kt
+@@ -4,9 +4,11 @@ import android.app.BroadcastOptions
+ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
++import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+ import android.provider.Settings
++import androidx.annotation.ChecksSdkIntAtLeast
+ import java.util.concurrent.CountDownLatch
+ import java.util.concurrent.TimeUnit
+ 
+@@ -20,7 +22,11 @@ internal object AccessibilityProtectionClient {
+ 
+     private val mainHandler = Handler(Looper.getMainLooper())
+ 
++    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
++    fun isSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
++
+     fun isEnabled(context: Context): Boolean {
++        if (!isSupported()) return false
+         val appContext = context.applicationContext
+         val fallback = appContext
+             .getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+@@ -62,7 +68,7 @@ internal object AccessibilityProtectionClient {
+     }
+ 
+     fun requestRecoveryBlocking(context: Context): ControlStatus {
+-        if (Looper.myLooper() == Looper.getMainLooper()) {
++        if (!isSupported() || Looper.myLooper() == Looper.getMainLooper()) {
+             return ControlStatus.UNAVAILABLE
+         }
+         val latch = CountDownLatch(1)
+@@ -89,6 +95,11 @@ internal object AccessibilityProtectionClient {
+         scheduler: Handler,
+         onResult: (ControlResult) -> Unit,
+     ) {
++        // 保护后端依赖 API 34 的发送者身份，旧系统不能以包名或额外字段替代 UID 校验。
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            scheduler.post { onResult(ControlResult(ControlStatus.UNAVAILABLE, enabled = false)) }
++            return
++        }
+         val intent = Intent(action)
+             .setPackage(AccessibilityProtectionProtocol.RECEIVER_PACKAGE)
+             .putExtra(
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt
+index 4a68592e..75acbc12 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt
+@@ -8,6 +8,8 @@ import android.os.Bundle
+  *
+  * 控制广播由 signature 权限、协议版本和发送者 UID 共同校验；健康检查 Provider
+  * 只接受 system UID。协议不授予 App 写 Secure Settings 的能力。
++ *
++ * 常量固定指向发版包：system_server 侧 Hook 与 App 侧必须使用同一组标识。
+  */
+ internal object AccessibilityProtectionProtocol {
+     const val VERSION = 1
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScreenshotCapturer.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScreenshotCapturer.kt
+index 69391d14..bb09181e 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScreenshotCapturer.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScreenshotCapturer.kt
+@@ -9,6 +9,7 @@ import android.graphics.Paint
+ import android.graphics.Point
+ import android.graphics.Rect
+ import android.graphics.RectF
++import android.os.Build
+ import android.os.Looper
+ import android.os.SystemClock
+ import android.view.WindowManager
+@@ -90,6 +91,10 @@ internal class AccessibilityScreenshotCapturer(
+         if (Looper.myLooper() == Looper.getMainLooper()) {
+             return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
+         }
++        // Android 13 没有逐窗口截图接口；不能用全屏截图绕过入口包与 Eta 浮层排除合同。
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
++        }
+         val startedAt = SystemClock.elapsedRealtime()
+         val allWindows = service.windows
+             ?: return AgentAccessibilityService.ScreenshotCaptureResult.unavailable().also { signalWindowsSubmitted() }
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScrollHeuristics.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScrollHeuristics.kt
+index 4182b73d..fe9458ed 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScrollHeuristics.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityScrollHeuristics.kt
+@@ -1,9 +1,11 @@
+ package io.github.mangi.eta.agent.accessibility
+ 
+ import android.graphics.Rect
++import android.os.Build
+ import android.os.Bundle
+ import android.view.View
+ import android.view.accessibility.AccessibilityNodeInfo
++import androidx.annotation.ChecksSdkIntAtLeast
+ import io.github.mangi.eta.agent.device.RootScrollMotionContract
+ import io.github.mangi.eta.agent.device.ScrollAxis
+ import io.github.mangi.eta.agent.device.ScrollAxisContract
+@@ -118,8 +120,18 @@ internal object AccessibilityScrollHeuristics {
+         AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_DOWN.id,
+         AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_LEFT.id,
+         AccessibilityNodeInfo.AccessibilityAction.ACTION_PAGE_RIGHT.id,
+-        AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id,
+-    )
++    ).let { actions ->
++        if (supportsScrollInDirection()) {
++            actions + AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id
++        } else {
++            actions
++        }
++    }
++
++    /** ACTION_SCROLL_IN_DIRECTION 自 API 34 起才对调用方可见，旧系统不参与候选与排序。 */
++    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
++    private fun supportsScrollInDirection(): Boolean =
++        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+ 
+     private val VERTICAL_DIRECTION_ACTION_IDS = setOf(
+         AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id,
+@@ -239,15 +251,17 @@ internal object AccessibilityScrollHeuristics {
+                 )
+             }
+         }
+-        val inDirection = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id
+-        if (inDirection in actionIds) {
+-            val args = Bundle().apply {
+-                putInt(
+-                    AccessibilityNodeInfo.ACTION_ARGUMENT_DIRECTION_INT,
+-                    direction.focusDirection(),
+-                )
++        if (supportsScrollInDirection()) {
++            val inDirection = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id
++            if (inDirection in actionIds) {
++                val args = Bundle().apply {
++                    putInt(
++                        AccessibilityNodeInfo.ACTION_ARGUMENT_DIRECTION_INT,
++                        direction.focusDirection(),
++                    )
++                }
++                return ScrollMethod(inDirection, "ACTION_SCROLL_IN_DIRECTION", args)
+             }
+-            return ScrollMethod(inDirection, "ACTION_SCROLL_IN_DIRECTION", args)
+         }
+         return null
+     }
+@@ -361,7 +375,8 @@ internal object AccessibilityScrollHeuristics {
+                 AccessibilityNodeInfo.ACTION_SCROLL_FORWARD in actions ||
+                     AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD in actions
+                 ) -> 2
+-            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id in actions -> 1
++            supportsScrollInDirection() &&
++                AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_IN_DIRECTION.id in actions -> 1
+             else -> 0
+         }
+     }
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AgentAccessibilityService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AgentAccessibilityService.kt
+index 9f5803bf..a5e183e7 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AgentAccessibilityService.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AgentAccessibilityService.kt
+@@ -11,7 +11,6 @@ import android.graphics.Bitmap
+ import android.graphics.Path
+ import android.graphics.Point
+ import android.graphics.Rect
+-import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.HandlerThread
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/device/RootShellDeviceController.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/device/RootShellDeviceController.kt
+index eddad53a..450f2b0e 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/device/RootShellDeviceController.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/device/RootShellDeviceController.kt
+@@ -12,6 +12,7 @@ import android.content.ClipData
+ import android.content.ClipboardManager
+ import android.content.Context
+ import android.graphics.Rect
++import android.os.Build
+ import android.os.SystemClock
+ import android.view.Display
+ import java.io.IOException
+@@ -923,9 +924,10 @@ internal class RootShellDeviceController(
+             return ScreenCapture.failed(source = "virtual_display", code = "SCREENSHOT_UNAVAILABLE")
+         }
+         val excludedPackages = screenshotExcludedPackages()
+-        // 优先逐窗口截图以排除 Eta 浮层。
++        // Android 14 起优先逐窗口截图，排除 Eta 浮层；旧系统只保留满足排除合同的 Root 回退。
+         val service = AgentAccessibilityService.current()
+-        if (service != null) {
++        val windowScreenshotSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
++        if (service != null && windowScreenshotSupported) {
+             val captureStartedAt = SystemClock.elapsedRealtime()
+             val result = runCatching {
+                 service.captureScreenshotExcludingOverlays(excludedPackages)
+@@ -994,7 +996,11 @@ internal class RootShellDeviceController(
+                 criticalWindowMissing = false,
+             )
+         ) {
+-            val code = "SCREENSHOT_UNAVAILABLE"
++            val code = if (!windowScreenshotSupported) {
++                "WINDOW_SCREENSHOT_UNSUPPORTED"
++            } else {
++                "SCREENSHOT_UNAVAILABLE"
++            }
+             logger.debug {
+                 "Agent device action=capture_screenshot outcome=unavailable " +
+                     "code=$code excludedPackages=${excludedPackages.size}"
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/mcp/server/McpServerForegroundService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/mcp/server/McpServerForegroundService.kt
+index a26cbba4..8b60314d 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/mcp/server/McpServerForegroundService.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/mcp/server/McpServerForegroundService.kt
+@@ -8,6 +8,7 @@ import android.app.Service
+ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.ServiceInfo
++import android.os.Build
+ import android.os.Handler
+ import android.os.IBinder
+ import android.os.Looper
+@@ -58,11 +59,19 @@ internal class McpServerForegroundService : Service() {
+     private fun ensureForeground() {
+         if (foregroundActive) return
+         try {
+-            startForeground(
+-                NOTIFICATION_ID,
+-                buildNotification(this, EtaMcpServerHost.status.value),
+-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+-            )
++            // SPECIAL_USE 自 API 34 起提供；旧系统只能用无类型重载，否则会被系统拒绝前台化。
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                startForeground(
++                    NOTIFICATION_ID,
++                    buildNotification(this, EtaMcpServerHost.status.value),
++                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
++                )
++            } else {
++                startForeground(
++                    NOTIFICATION_ID,
++                    buildNotification(this, EtaMcpServerHost.status.value),
++                )
++            }
+             foregroundActive = true
+         } catch (failure: RuntimeException) {
+             AndroidAgentLogger.warn("MCP foreground service start failed: type=${failure.safeLogType()}")
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt
+index 02f106a1..ba4c2eff 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt
+@@ -85,7 +85,12 @@ internal class AgentExecutionService : Service() {
+         if (foregroundActive || startRejected) return
+         leases.attachOwner(owner)
+         try {
+-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
++            // SPECIAL_USE 自 API 34 起提供；旧系统只能用无类型重载，否则会被系统拒绝前台化。
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
++            } else {
++                startForeground(NOTIFICATION_ID, notification())
++            }
+             foregroundActive = true
+         } catch (failure: RuntimeException) {
+             startRejected = true
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt
+index 57bfc552..9603306c 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt
+@@ -12,6 +12,7 @@ import android.content.Context
+ import android.content.Intent
+ import android.content.SharedPreferences
+ import android.content.res.Configuration
++import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.IBinder
+@@ -1201,7 +1202,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
+                 }
+             }
+         val options = ActivityOptions.makeBasic().apply {
+-            pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
++            // 该 PendingIntent 后台启动模式字段自 API 34 起才存在，旧系统保留系统默认判定。
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
++            }
+         }
+         val launched = runCatching {
+             PendingIntent.getActivity(
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt
+index 5b02977f..3e3deeaf 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt
+@@ -133,7 +133,8 @@ internal class EntrySurfaceGuard private constructor(
+             return EntrySurfaceGuard(packageName, logger, ownedSurfaceDismissal)
+         }
+ 
+-        private const val ETA_PACKAGE_NAME = "io.github.mangi.eta"
++        // 语音浮窗归属判定跟随实际 applicationId，Debug 测试包不能被当作发版包。
++        private val ETA_PACKAGE_NAME: String = io.github.mangi.eta.BuildConfig.APPLICATION_ID
+         private const val NANOS_PER_MILLISECOND = 1_000_000L
+     }
+ }
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt
+index 8fdbb6f5..7854b1e8 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt
+@@ -15,6 +15,7 @@ import io.github.mangi.eta.agent.model.AgentConversationCodec
+ import io.github.mangi.eta.agent.model.provider.AgentModelClient
+ import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
+ import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
++import io.github.mangi.eta.BuildConfig
+ import io.github.mangi.eta.config.Prefs
+ import io.github.mangi.eta.data.model.CustomBody
+ import io.github.mangi.eta.data.model.CustomHeader
+@@ -111,7 +112,9 @@ internal object AgentRuntimeWire {
+     /** client -> service：单独取消当前活跃 run 中的某一个子智能体实例，不中断父运行或兄弟实例。 */
+     const val MSG_CANCEL_SUBAGENT = 20
+ 
+-    private const val MODULE_PACKAGE = "io.github.mangi.eta"
++    // 绑定目标必须跟随实际 applicationId：Debug 测试包为 io.github.mangi.eta.test，
++// 写死发版包名会导致 Runtime 服务绑定失败。
++    private val MODULE_PACKAGE: String = BuildConfig.APPLICATION_ID
+     private const val SERVICE_CLASS = "io.github.mangi.eta.agent.runtime.AgentRuntimeService"
+ 
+     private const val KEY_TYPE = "type"
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt
+index 0cff7369..2a92feed 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt
+@@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.scheduler
+ 
+ import android.app.KeyguardManager
+ import android.content.Context
++import android.os.Build
+ import android.os.PowerManager
+ import io.github.mangi.eta.EtaApp
+ import io.github.mangi.eta.R
+@@ -11,6 +12,7 @@ import io.github.mangi.eta.agent.runtime.AgentExecutionService
+ import io.github.mangi.eta.agent.runtime.archive.AgentExternalArchivePayload
+ import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeClient
+ import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
++import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
+ import io.github.mangi.eta.config.Prefs
+ import io.github.mangi.eta.core.AndroidAgentLogger
+ import io.github.mangi.eta.core.AppStrings
+@@ -580,7 +582,8 @@ internal object ScheduledTaskRunner {
+         val keyguard = context.getSystemService(KeyguardManager::class.java)
+         val isLocked = keyguard?.isKeyguardLocked == true
+         if (!isLocked) return false
+-        val virtualDisplayPossible = Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED) &&
++        val virtualDisplayPossible = CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT) &&
++            Prefs.isEnabled(Prefs.Keys.AGENT_VIRTUAL_DISPLAY_ENABLED) &&
+             (RootAccess.isGranted || EtaApp.serviceInstance != null)
+         return !virtualDisplayPossible
+     }
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
+index a834ba15..0eae18b1 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
+@@ -16,6 +16,9 @@ internal object CanvasRoutingPolicy {
+ 
+     const val VIRTUAL_DISPLAY_NAME = "EtaAgentVirtualDisplay"
+ 
++    /** 自身包名跟随实际 applicationId，Debug 测试包不会被误判为发版包。 */
++    private val SELF_PACKAGE: String = io.github.mangi.eta.BuildConfig.APPLICATION_ID
++
+     // DisplayManager 公开与内部受信任虚拟屏标志位（AOSP DisplayManager.java）
+     const val FLAG_PUBLIC = 1 shl 0
+     const val FLAG_PRESENTATION = 1 shl 1
+@@ -60,6 +63,9 @@ internal object CanvasRoutingPolicy {
+             FLAG_OWN_FOCUS or
+             FLAG_STEAL_TOP_FOCUS_DISABLED
+ 
++    // Android 13 尚无独立焦点与禁止抢占顶层焦点的组合能力，后台画布从 Android 14 起启用。
++    fun supportsBackgroundDisplay(sdkInt: Int): Boolean = sdkInt >= 34
++
+     fun hasRequiredDisplayFlags(flags: Int): Boolean {
+         val required = DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
+         return flags and required == required
+@@ -186,7 +192,7 @@ internal object CanvasRoutingPolicy {
+         requested: RequestedDisplay = RequestedDisplay.AUTO,
+         targetPackage: String? = null,
+         foregroundPackageOnMainDisplay: String? = null,
+-        ownPackage: String = "io.github.mangi.eta",
++        ownPackage: String = SELF_PACKAGE,
+     ): CanvasTarget = decideLaunchPlan(
+         virtualDisplayEnabled = virtualDisplayEnabled,
+         backendAvailable = backendAvailable,
+@@ -202,7 +208,7 @@ internal object CanvasRoutingPolicy {
+         requested: RequestedDisplay = RequestedDisplay.AUTO,
+         targetPackage: String? = null,
+         foregroundPackageOnMainDisplay: String? = null,
+-        ownPackage: String = "io.github.mangi.eta",
++        ownPackage: String = SELF_PACKAGE,
+     ): CanvasLaunchPlan {
+         if (!virtualDisplayEnabled) return CanvasLaunchPlan(CanvasTarget.MAIN_DISPLAY, "virtual_disabled")
+         if (!backendAvailable) return CanvasLaunchPlan(CanvasTarget.MAIN_DISPLAY, "backend_unavailable")
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
+index 214d355e..c39c7a50 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
+@@ -115,6 +115,10 @@ internal object VirtualDisplayCommandMain {
+     }
+ 
+     private fun holdVirtualDisplay(request: JSONObject, reader: BufferedReader) {
++        if (!CanvasRoutingPolicy.supportsBackgroundDisplay(android.os.Build.VERSION.SDK_INT)) {
++            println(RESULT_PREFIX + JSONObject().put("ok", false).put("code", "DISPLAY_ISOLATION_UNSUPPORTED"))
++            exitProcess(1)
++        }
+         val userId = request.optInt("user_id", 0)
+         val token = request.optString("surface_token")
+         val width = request.optInt("width", 1080).coerceIn(320, 4096)
+@@ -348,6 +352,7 @@ internal object VirtualDisplayCommandMain {
+     }
+ 
+     @android.annotation.SuppressLint("WrongConstant")
++    @Suppress("DEPRECATION")
+     private fun createTrustedVirtualDisplay(
+         surface: Surface,
+         width: Int,
+@@ -357,32 +362,45 @@ internal object VirtualDisplayCommandMain {
+         val activityThreadClass = Class.forName("android.app.ActivityThread")
+         val thread = activityThreadClass.getMethod("systemMain").invoke(null)
+         val systemContext = activityThreadClass.getMethod("getSystemContext").invoke(thread) as android.content.Context
+-        val config = android.hardware.display.VirtualDisplayConfig.Builder(
+-            CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
+-            width,
+-            height,
+-            densityDpi,
+-        )
+-            .setSurface(surface)
+-            .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
+-            .build()
+-        val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
+-        val dmg = dmgClass.getMethod("getInstance").invoke(null)
+-        val createMethod = dmgClass.methods.firstOrNull {
+-            it.name == "createVirtualDisplay" &&
+-                it.parameterCount >= 3 &&
+-                it.parameterTypes[0] == android.content.Context::class.java &&
+-                it.parameterTypes[2] == android.hardware.display.VirtualDisplayConfig::class.java
+-        }
+-        if (createMethod != null) {
+-            val args = arrayOfNulls<Any?>(createMethod.parameterCount)
+-            args[0] = systemContext
+-            args[1] = null // MediaProjection
+-            args[2] = config
+-            createMethod.invoke(dmg, *args) as? android.hardware.display.VirtualDisplay
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            val config = android.hardware.display.VirtualDisplayConfig.Builder(
++                CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
++                width,
++                height,
++                densityDpi,
++            )
++                .setSurface(surface)
++                .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
++                .build()
++            val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
++            val dmg = dmgClass.getMethod("getInstance").invoke(null)
++            val createMethod = dmgClass.methods.firstOrNull {
++                it.name == "createVirtualDisplay" &&
++                    it.parameterCount >= 3 &&
++                    it.parameterTypes[0] == android.content.Context::class.java &&
++                    it.parameterTypes[2] == android.hardware.display.VirtualDisplayConfig::class.java
++            }
++            if (createMethod != null) {
++                val args = arrayOfNulls<Any?>(createMethod.parameterCount)
++                args[0] = systemContext
++                args[1] = null // MediaProjection
++                args[2] = config
++                createMethod.invoke(dmg, *args) as? android.hardware.display.VirtualDisplay
++            } else {
++                val dm = systemContext.getSystemService(android.hardware.display.DisplayManager::class.java)
++                dm?.createVirtualDisplay(config)
++            }
+         } else {
++            // Android 13 的桥接进程在进入前已被 holdVirtualDisplay 拦截，保留旧式重载只为编译期完整性。
+             val dm = systemContext.getSystemService(android.hardware.display.DisplayManager::class.java)
+-            dm?.createVirtualDisplay(config)
++            dm?.createVirtualDisplay(
++                CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
++                width,
++                height,
++                densityDpi,
++                surface,
++                CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS,
++            )
+         }
+     }.getOrNull()
+ 
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
+index 925dd16b..da5e8f5e 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
+@@ -12,6 +12,7 @@ import android.hardware.display.VirtualDisplay
+ import android.hardware.display.VirtualDisplayConfig
+ import android.media.Image
+ import android.media.ImageReader
++import android.os.Build
+ import android.os.Handler
+ import android.os.HandlerThread
+ import android.os.SystemClock
+@@ -65,7 +66,7 @@ internal object VirtualDisplayController {
+     private val mutedPackages = linkedSetOf<String>()
+ 
+     fun isBackendAvailable(rootAvailable: Boolean, lsposedAvailable: Boolean): Boolean =
+-        rootAvailable || lsposedAvailable
++        CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT) && (rootAvailable || lsposedAvailable)
+ 
+     fun setStageExpanded(expanded: Boolean) {
+         highFrequencyPreview = expanded
+@@ -91,6 +92,7 @@ internal object VirtualDisplayController {
+         context: Context,
+         rootAvailable: () -> Boolean = { RootAccess.isGranted },
+     ): Int? {
++        if (!CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT)) return null
+         val appContext = context.applicationContext
+         val manager = appContext.getSystemService(DisplayManager::class.java) ?: return null
+         // 创建可包含 Binder 与 Root 等待；发布状态和释放不等待这把创建锁。
+@@ -683,6 +685,7 @@ internal object VirtualDisplayController {
+     }
+ 
+     @android.annotation.SuppressLint("WrongConstant")
++    @Suppress("DEPRECATION")
+     private fun tryCreateInProcessVirtualDisplay(
+         appContext: Context,
+         surface: android.view.Surface,
+@@ -692,16 +695,28 @@ internal object VirtualDisplayController {
+     ): VirtualDisplay? = runCatching {
+         runCatching { HiddenApiBypass.addHiddenApiExemptions("Landroid/hardware/display/") }
+         val dm = appContext.getSystemService(DisplayManager::class.java) ?: return@runCatching null
+-        val config = VirtualDisplayConfig.Builder(
+-            CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
+-            width,
+-            height,
+-            densityDpi,
+-        )
+-            .setSurface(surface)
+-            .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
+-            .build()
+-        dm.createVirtualDisplay(config)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            val config = VirtualDisplayConfig.Builder(
++                CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
++                width,
++                height,
++                densityDpi,
++            )
++                .setSurface(surface)
++                .setFlags(CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS)
++                .build()
++            dm.createVirtualDisplay(config)
++        } else {
++            // Android 13 只有旧式重载；TRUSTED/_OWN_FOCUS 在该版本不可用，实际不会走到这里。
++            dm.createVirtualDisplay(
++                CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
++                width,
++                height,
++                densityDpi,
++                surface,
++                CanvasRoutingPolicy.TRUSTED_INTERACTIVE_FLAGS,
++            )
++        }
+     }.getOrNull()
+ 
+     private data class HandoffMoveOutcome(
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt
+index 0ff2a503..9163833a 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt
+@@ -865,7 +865,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
+             creatorOptions.toBundle(),
+         )
+         val senderOptions = ActivityOptions.makeBasic().apply {
+-            pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                pendingIntentBackgroundActivityStartMode = conversationHandoffStartMode()
++            }
+         }
+         runCatching { pendingIntent.send(this, 0, null, null, null, null, senderOptions.toBundle()) }
+             .onFailure {
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaRecognitionService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaRecognitionService.kt
+index 01c6e77c..f6fa1f5d 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaRecognitionService.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaRecognitionService.kt
+@@ -1,6 +1,7 @@
+ package io.github.mangi.eta.agent.voice
+ 
+ import android.content.Intent
++import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.Looper
+@@ -121,7 +122,10 @@ class EtaRecognitionService : RecognitionService() {
+         }
+ 
+         override fun onLanguageDetection(results: Bundle) {
+-            runCatching { callback.languageDetection(results) }
++            // Callback.languageDetection 自 API 34 起提供，旧系统上没有可转发的目标方法。
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                runCatching { callback.languageDetection(results) }
++            }
+         }
+     }
+ }
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt b/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt
+index 5440e7eb..0c91d914 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt
+@@ -5,6 +5,10 @@ internal object ModuleConfig {
+     const val HOT_PATH_LOG_WINDOW_MS = 60_000L
+ 
+     const val GOOGLE_PACKAGE = "com.google.android.googlequicksearchbox"
++    /**
++     * LSPosed 增强的目标包名固定指向发版包：Hook 侧校验的是发版进程的调用方身份，
++     * Debug 测试包（applicationIdSuffix=.test）不参与系统级增强。
++     */
+     const val ETA_PACKAGE = "io.github.mangi.eta"
+     const val COLOROS_MEMORY_PACKAGE = "com.oplus.aimemory"
+     const val XIAOAI_PACKAGE = "com.miui.voiceassist"
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt
+index 60987b98..e4c69297 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt
+@@ -12,6 +12,7 @@ import android.app.Activity
+ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.ApplicationInfo
++import android.os.Build
+ import android.os.Parcelable
+ import android.os.SystemClock
+ import io.github.mangi.eta.config.Prefs
+@@ -129,9 +130,14 @@ internal object ColorDirectHooks {
+         return true
+     }
+ 
++    @Suppress("DEPRECATION")
+     private fun finishColorDirectActivity(activity: Activity) {
+         activity.finishAndRemoveTask()
+-        activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            activity.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_CLOSE, 0, 0)
++        } else {
++            activity.overridePendingTransition(0, 0)
++        }
+     }
+ 
+     private fun isDoubleFingerCollectIntent(intent: Intent?, startInfoClass: Class<*>?): Boolean {
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt
+index 2f893c01..627a3169 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt
+@@ -10,6 +10,7 @@ import android.content.IntentFilter
+ import android.content.pm.PackageManager
+ import android.database.ContentObserver
+ import android.net.Uri
++import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.SystemClock
+@@ -56,6 +57,8 @@ internal class AccessibilityServiceEnforcer(
+     private var lastRestoreLogAt = 0L
+ 
+     fun start(context: Context) {
++        // 保护后端依赖 API 34 的广播发送者身份，旧系统不安装该控制入口。
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+         if (!started.compareAndSet(false, true)) return
+         if (!schedule(context, reason = "system_ready", delayMs = 0L)) {
+             started.set(false)
+@@ -275,7 +278,8 @@ internal class AccessibilityServiceEnforcer(
+ 
+     private fun createControlReceiver(): BroadcastReceiver = object : BroadcastReceiver() {
+         override fun onReceive(receiverContext: Context, intent: Intent) {
+-            // 保护控制只信任系统附带的发送者 UID。
++            // 保护控制依赖系统附带的发送者身份，旧系统不接受降级后的身份校验。
++            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+             val senderUid = sentFromUid
+             val ordered = isOrderedBroadcast
+             val action = intent.action
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt
+index 5a0d26a1..88064302 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt
+@@ -2,7 +2,9 @@ package io.github.mangi.eta.hook.system
+ 
+ import android.hardware.display.VirtualDisplayConfig
+ import android.os.Binder
++import android.os.Build
+ import android.view.Display
++import androidx.annotation.RequiresApi
+ import io.github.libxposed.api.XposedModule
+ import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
+ import io.github.mangi.eta.config.Prefs
+@@ -43,6 +45,15 @@ internal object VirtualDisplaySystemHooks {
+     }
+ 
+     private fun installDisplayManagerHooks(module: XposedModule, hooks: HookRegistrar, classLoader: ClassLoader) {
++        // VirtualDisplayConfig、受信任标志与 OWN_FOCUS 组合自 API 34 起存在；Android 13 不做系统级增强。
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            hooks.skipped(
++                id = "system.virtual-display-create",
++                description = "DisplayManagerService.createVirtualDisplay",
++                detail = "Android 13 不支持后台受信任虚拟屏，跳过系统级增强",
++            )
++            return
++        }
+         val dmsClass = HookSupport.findClassOrNull(classLoader, DMS_CLASS)
+         val binderClass = HookSupport.findClassOrNull(classLoader, DMS_BINDER_CLASS)
+         val createMethod = binderClass?.let { clazz ->
+@@ -189,6 +200,7 @@ internal object VirtualDisplaySystemHooks {
+     }
+ 
+     @android.annotation.SuppressLint("WrongConstant")
++    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+     private fun upgradeVirtualDisplayConfig(config: VirtualDisplayConfig): VirtualDisplayConfig? {
+         if (config.name != CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME) return null
+         return runCatching {
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/ui/app/PredictiveBackController.kt b/app/src/main/kotlin/io/github/mangi/eta/ui/app/PredictiveBackController.kt
+index da5eebfe..e1652c03 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/ui/app/PredictiveBackController.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/ui/app/PredictiveBackController.kt
+@@ -1,6 +1,7 @@
+ package io.github.mangi.eta.ui.app
+ 
+ import android.content.pm.ApplicationInfo
++import android.os.Build
+ import io.github.mangi.eta.core.AndroidAgentLogger
+ import org.lsposed.hiddenapibypass.HiddenApiBypass
+ 
+@@ -8,6 +9,8 @@ internal object PredictiveBackController {
+     private const val METHOD_NAME = "setEnableOnBackInvokedCallback"
+ 
+     fun apply(applicationInfo: ApplicationInfo, enabled: Boolean): Boolean {
++        // setEnableOnBackInvokedCallback 自 API 34 起才存在，旧系统无需也无法应用该覆盖。
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+         return runCatching {
+             HiddenApiBypass.addHiddenApiExemptions(
+                 "Landroid/content/pm/ApplicationInfo;->$METHOD_NAME",
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/ui/screens/mcp/McpServerHostScreen.kt b/app/src/main/kotlin/io/github/mangi/eta/ui/screens/mcp/McpServerHostScreen.kt
+index 7c861e93..26524170 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/ui/screens/mcp/McpServerHostScreen.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/ui/screens/mcp/McpServerHostScreen.kt
+@@ -6,6 +6,7 @@ import android.content.ClipDescription
+ import android.content.ClipboardManager
+ import android.content.Context
+ import android.content.Intent
++import android.os.Build
+ import android.os.PersistableBundle
+ import android.provider.Settings
+ import android.view.MotionEvent
+@@ -110,10 +111,16 @@ internal fun McpServerHostScreen(
+     // 本页能放大外部 Agent 的权限：对非辅助工具类无障碍服务（含 Eta 自己的 GUI 工具）隐藏节点，并丢弃无障碍注入的触摸；TalkBack 等辅助工具不受影响
+     val view = LocalView.current
+     DisposableEffect(view) {
+-        view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
++        // setAccessibilityDataSensitive 自 API 34 起提供；旧系统仅靠 McpHostTouchGuard 丢弃注入触摸。
++        val marksSensitive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
++        if (marksSensitive) {
++            view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES)
++        }
+         McpHostTouchGuard.screens++
+         onDispose {
+-            if (--McpHostTouchGuard.screens == 0) view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_AUTO)
++            if (--McpHostTouchGuard.screens == 0 && marksSensitive) {
++                view.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_AUTO)
++            }
+         }
+     }
+     val settings by McpServerHostSettingsRepository.settings.collectAsStateWithLifecycle()
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt b/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt
+index 180e70d5..5eb21069 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt
+@@ -673,7 +673,7 @@ private fun SettingsPageContent(
+                         }
+                     },
+                 )
+-                if (prefs != null || hasConnectedFramework) {
++                if (AccessibilityProtectionClient.isSupported() && (prefs != null || hasConnectedFramework)) {
+                     SwitchPreference(
+                         title = stringResource(R.string.ui_enforce_accessibility_55e838),
+                         summary = stringResource(R.string.settings_enforce_accessibility_summary),
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityPlatformCompatibilityTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityPlatformCompatibilityTest.kt
+index 3510ea3f..9d9fa46c 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityPlatformCompatibilityTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityPlatformCompatibilityTest.kt
+@@ -1,7 +1,9 @@
+ package io.github.mangi.eta.agent.accessibility
+ 
+ import android.app.Application
++import android.content.Context
+ import android.graphics.Rect
++import android.os.Looper
+ import android.provider.Settings
+ import android.view.accessibility.AccessibilityNodeInfo
+ import android.view.accessibility.AccessibilityWindowInfo
+@@ -26,12 +28,13 @@ import org.robolectric.annotation.Config
+ import org.robolectric.util.ReflectionHelpers
+ 
+ @RunWith(RobolectricTestRunner::class)
+-@Config(sdk = [34], application = Application::class)
++@Config(sdk = [33], application = Application::class)
+ class AccessibilityPlatformCompatibilityTest {
+     @Test
+-    fun observationKeepsNodesWhenNoWindowCanBeCaptured() {
++    fun android13KeepsNodeObservationAndReportsUnsupportedWindowScreenshot() {
+         withConnectedService { service ->
+-            val root = AccessibilityNodeInfo().apply {
++            // 公开无参构造自 API 34 起提供；测试基线含 33，统一用 obtain() 保持跨版本可运行。
++            val root = AccessibilityNodeInfo.obtain().apply {
+                 packageName = "example.app"
+                 className = "android.widget.Button"
+                 text = "继续"
+@@ -64,13 +67,13 @@ class AccessibilityPlatformCompatibilityTest {
+             val screenshot = json.getJSONObject("screenshot")
+             assertFalse(screenshot.getBoolean("attached"))
+             assertEquals("failed", screenshot.getString("quality"))
+-            assertEquals("SCREENSHOT_UNAVAILABLE", screenshot.getString("code"))
++            assertEquals("WINDOW_SCREENSHOT_UNSUPPORTED", screenshot.getString("code"))
+             assertTrue(service.globalActionResult("HOME").ok)
+         }
+     }
+ 
+     @Test
+-    fun emptyWindowCaptureReleasesSubmissionCallback() {
++    fun android13ScreenshotUnavailabilityStillReleasesSubmissionCallback() {
+         withConnectedService { service ->
+             val submissions = AtomicInteger()
+             val executor = Executors.newSingleThreadExecutor()
+@@ -92,14 +95,55 @@ class AccessibilityPlatformCompatibilityTest {
+     }
+ 
+     @Test
+-    fun protectionUsesStoredState() {
++    fun android13ProtectionIgnoresStaleEnabledStateAndDoesNotBroadcast() {
++        val context = RuntimeEnvironment.getApplication()
++        val preferences = context.getSharedPreferences("accessibility_protection", Context.MODE_PRIVATE)
++        preferences.edit().putBoolean("enabled", true).commit()
++        Settings.Global.putInt(context.contentResolver, AccessibilityProtectionProtocol.SETTING_NAME, 1)
++        val broadcastsBefore = shadowOf(context).broadcastIntents.size
++        assertFalse(AccessibilityProtectionClient.isSupported())
++        assertFalse(AccessibilityProtectionClient.isEnabled(context))
++        var result: AccessibilityProtectionClient.ControlResult? = null
++        AccessibilityProtectionClient.setEnabled(context, true) { result = it }
++        shadowOf(Looper.getMainLooper()).idle()
++        assertEquals(AccessibilityProtectionClient.ControlStatus.UNAVAILABLE, result?.status)
++        assertEquals(false, result?.enabled)
++        assertEquals(broadcastsBefore, shadowOf(context).broadcastIntents.size)
++        assertTrue(preferences.getBoolean("enabled", false))
++        assertEquals(1, Settings.Global.getInt(context.contentResolver, AccessibilityProtectionProtocol.SETTING_NAME))
++    }
++
++    @Test
++    @Config(sdk = [34])
++    fun android14ProtectionStillUsesStoredState() {
+         val context = RuntimeEnvironment.getApplication()
++        assertTrue(AccessibilityProtectionClient.isSupported())
+         Settings.Global.putInt(context.contentResolver, AccessibilityProtectionProtocol.SETTING_NAME, 1)
+         assertTrue(AccessibilityProtectionClient.isEnabled(context))
+         Settings.Global.putInt(context.contentResolver, AccessibilityProtectionProtocol.SETTING_NAME, 0)
+         assertFalse(AccessibilityProtectionClient.isEnabled(context))
+     }
+ 
++    @Test
++    @Config(sdk = [34])
++    fun android14WindowCaptureFailureUsesGenericScreenshotCode() {
++        withConnectedService { _ ->
++            val executor = Executors.newSingleThreadExecutor()
++            val observation = try {
++                executor.submit<RootShellDeviceController.Observation> {
++                    RootShellDeviceController(NoOpLogger, rootAvailable = { false })
++                        .observe(includeScreenshot = true, includeUiTree = true, maxNodes = 60)
++                }.get(3, TimeUnit.SECONDS)
++            } finally {
++                executor.shutdownNow()
++            }
++            val screenshot = JSONObject(observation.content).getJSONObject("screenshot")
++            assertFalse(screenshot.getBoolean("attached"))
++            assertEquals("failed", screenshot.getString("quality"))
++            assertEquals("SCREENSHOT_UNAVAILABLE", screenshot.getString("code"))
++        }
++    }
++
+     private inline fun withConnectedService(block: (AgentAccessibilityService) -> Unit) {
+         val controller = Robolectric.buildService(AgentAccessibilityService::class.java).create()
+         val service = controller.get()
+@@ -117,4 +161,4 @@ class AccessibilityPlatformCompatibilityTest {
+         override fun warn(message: String) = Unit
+         override fun error(message: String, throwable: Throwable?) = Unit
+     }
+-}
++}
+\ No newline at end of file
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityWindowObservationTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityWindowObservationTest.kt
+index 58216bb0..19e72a7b 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityWindowObservationTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityWindowObservationTest.kt
+@@ -30,7 +30,7 @@ import org.robolectric.shadows.ShadowAccessibilityService
+ import org.robolectric.util.ReflectionHelpers
+ 
+ @RunWith(RobolectricTestRunner::class)
+-@Config(sdk = [34], application = Application::class, shadows = [WindowQueryShadow::class])
++@Config(sdk = [33], application = Application::class, shadows = [WindowQueryShadow::class])
+ class AccessibilityWindowObservationTest {
+     @Test
+     fun mainDisplayQueryIgnoresActiveRootFromSecondaryDisplay() = withService { service ->
+@@ -72,10 +72,10 @@ class AccessibilityWindowObservationTest {
+ 
+     @Test
+     fun windowEventsNeverEnumerateWindows() = withService { service ->
+-        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
++        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED).apply {
+             shadowOf(this).setWindowId(11)
+         })
+-        service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOWS_CHANGED).apply {
++        service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOWS_CHANGED).apply {
+             shadowOf(this).setWindowId(1)
+         })
+         assertEquals(0, WindowQueryShadow.queries)
+@@ -95,7 +95,7 @@ class AccessibilityWindowObservationTest {
+         clipboard.setPrimaryClip(ClipData.newPlainText("original", "原内容"))
+         val started = CountDownLatch(1)
+         val release = CountDownLatch(1)
+-        val root = AccessibilityNodeInfo().apply {
++        val root = AccessibilityNodeInfo.obtain().apply {
+             packageName = "editor.app"
+             isEditable = true
+             isFocused = true
+@@ -148,7 +148,7 @@ class AccessibilityWindowObservationTest {
+                 setDisplayId(displayId)
+                 setType(AccessibilityWindowInfo.TYPE_APPLICATION)
+                 setLayer(layer)
+-                if (packageName != null) setRoot(AccessibilityNodeInfo().apply { this.packageName = packageName })
++                if (packageName != null) setRoot(AccessibilityNodeInfo.obtain().apply { this.packageName = packageName })
+             }
+         }
+ 
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/device/RootUiAutomatorFallbackTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/device/RootUiAutomatorFallbackTest.kt
+index 7d205ba3..d4be5dea 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/agent/device/RootUiAutomatorFallbackTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/agent/device/RootUiAutomatorFallbackTest.kt
+@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
+ import org.robolectric.util.ReflectionHelpers
+ 
+ @RunWith(RobolectricTestRunner::class)
+-@Config(sdk = [34], application = Application::class)
++@Config(sdk = [33], application = Application::class)
+ class RootUiAutomatorFallbackTest {
+     @Test
+     fun reconnectedAccessibilityStopsRootDumpAtExecutionBoundary() {
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionServiceTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionServiceTest.kt
+index 74b67687..660d1b5f 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionServiceTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionServiceTest.kt
+@@ -24,10 +24,10 @@ import org.robolectric.Shadows.shadowOf
+ import org.robolectric.annotation.Config
+ 
+ @RunWith(RobolectricTestRunner::class)
+-@Config(sdk = [34], application = Application::class)
++@Config(sdk = [33, 34], application = Application::class)
+ class AgentExecutionServiceTest {
+     @Test
+-    @Config(sdk = [34, 36])
++    @Config(sdk = [33, 36])
+     fun agentRunPromotionEndsWhileTerminalSessionRemains() {
+         val context = RuntimeEnvironment.getApplication()
+         val leaseId = "test:terminal-session"
+@@ -66,7 +66,8 @@ class AgentExecutionServiceTest {
+             val service = controller.get()
+             assertNotNull(shadowOf(service).lastForegroundNotification)
+             assertEquals(
+-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
++                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
++                else ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE,
+                 service.foregroundServiceType,
+             )
+         } finally {
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWireTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWireTest.kt
+index 3f95d5f3..27c6d2fe 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWireTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWireTest.kt
+@@ -32,7 +32,7 @@ import io.github.mangi.eta.agent.runtime.archive.recoveryProjection
+ import io.github.mangi.eta.agent.runtime.archive.replayProjection
+ 
+ @RunWith(RobolectricTestRunner::class)
+-@Config(sdk = [34, 36])
++@Config(sdk = [33, 36])
+ class AgentRuntimeWireTest {
+     @Test
+     fun legacySearchSuggestionsEventsAreIgnoredAndBlockSourcesRoundTrip() {
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
+index e8db1567..ed77a87b 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
+@@ -116,6 +116,13 @@ class CanvasRoutingPolicyTest {
+         assertTrue((flags and CanvasRoutingPolicy.FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
+     }
+ 
++    @Test
++    fun backgroundDisplayRequiresAndroid14FocusIsolation() {
++        assertFalse(CanvasRoutingPolicy.supportsBackgroundDisplay(33))
++        assertTrue(CanvasRoutingPolicy.supportsBackgroundDisplay(34))
++        assertTrue(CanvasRoutingPolicy.supportsBackgroundDisplay(37))
++    }
++
+     @Test
+     fun displayMustExposeAllIsolationFlagsAfterCreation() {
+         val platformDisplayFlags = (1 shl 7) or (1 shl 11) or (1 shl 12)
+diff --git a/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt b/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt
+index fdc704f1..8d2b4271 100644
+--- a/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt
++++ b/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt
+@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
+ @Config(sdk = [37], application = Application::class)
+ class LocalNetworkPermissionTest {
+     @Test
+-    @Config(sdk = [34, 36])
++    @Config(sdk = [33, 36])
+     fun olderDevicesDoNotCheckOrDisplayTheNewPermission() {
+         val context = PermissionContext(granted = false)
+ 

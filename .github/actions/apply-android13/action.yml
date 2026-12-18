@@ -1,0 +1,73 @@
+name: 应用 Android 13 支持
+description: >
+  构建前把 Android 13（API 33）适配压回工作区，让 Eta Build 无论仓库当前
+  minSdk / eta_api 是什么状态，产出的 APK 都支持 Android 13。
+  只改工作区、不提交：产物由本次构建带走，仓库内容保持不变。
+
+runs:
+  using: composite
+  steps:
+    # 源码里的 API 34 版本门（约 30 个文件）无法靠改两个常量恢复，
+    # 用 patches/android13-support.patch 做三方合并：上游改别处时自动吸收，
+    # 改同一处时留冲突标记，本步骤失败并给出文件清单，避免产出「装得上但 13 必崩」的包。
+    - name: 应用源码版本门补丁
+      shell: bash
+      run: ./scripts/apply-android13-patch.sh patches/android13-support.patch
+
+    # 四个机械项：minSdk、eta_api、占位符、-Xmx3g，以及重建 native 归档。
+    - name: 重放构建常量并重建 native 归档
+      shell: bash
+      run: |
+        set -euo pipefail
+        for f in scripts/replay-android13.py scripts/pack_native.py; do
+          if [[ ! -f "$f" ]]; then
+            echo "::error::缺少 $f，无法应用 Android 13 支持。"
+            exit 1
+          fi
+        done
+        python3 scripts/replay-android13.py .
+        python3 scripts/pack_native.py .
+
+    - name: 校验产物支持 Android 13
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! grep -Eq '^ *minSdk = 33' app/build.gradle.kts; then
+          echo "::error::minSdk 不是 33，Android 13 重放失败。"
+          exit 1
+        fi
+        if ! grep -Eq '^eta_api=33' scripts/build-terminal-native.sh; then
+          echo "::error::eta_api 不是 33，native 编译目标回退失败。"
+          exit 1
+        fi
+        if grep -q 'applicationIdSuffix' app/build.gradle.kts; then
+          echo "::error::仍存在 applicationIdSuffix，Debug 包无法覆盖安装原版。"
+          exit 1
+        fi
+        if ! grep -q 'etaPermissionPrefix' app/build.gradle.kts; then
+          echo "::error::缺少 etaPermissionPrefix 占位符，Manifest 权限名会缺失。"
+          exit 1
+        fi
+        archive=app/src/main/assets/native-sources/eta-native-build.tgz
+        if ! tar -xOzf "$archive" scripts/build-terminal-native.sh | grep -Eq '^eta_api=33'; then
+          echo "::error::native 归档内的 eta_api 不是 33。"
+          exit 1
+        fi
+        if tar -xOzf "$archive" scripts/build-terminal-native.sh | grep -q $'\r'; then
+          echo "::error::native 归档内含 CRLF，设备端解包会失败。"
+          exit 1
+        fi
+        # 版本门补丁没打上时这里会命中：git apply 成功但文件内容仍是上游版
+        for pair in \
+          'app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt|fun supportsBackgroundDisplay' \
+          'app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionClient.kt|fun isSupported' \
+          'app/src/main/kotlin/io/github/mangi/eta/agent/device/RootShellDeviceController.kt|windowScreenshotSupported' \
+          'app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt|UPSIDE_DOWN_CAKE'
+        do
+          file="${pair%%|*}"
+          marker="${pair##*|}"
+          if [[ ! -f "$file" ]] || ! grep -q "$marker" "$file"; then
+            echo "::error::版本门丢失：$file 缺少 $marker"
+            exit 1
+          fi
+        done

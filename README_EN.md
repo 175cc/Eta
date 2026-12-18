@@ -1,5 +1,9 @@
 # Eta
 
+> **Fork of [Mangi-11/Eta](https://github.com/Mangi-11/Eta) with Android 13 (API 33) support fixed.** Upstream requires Android 14 since 4.0; this fork lowers the minimum back to 33 at build time and degrades API 34-only features at runtime.
+>
+> **Direct APK**: [Eta-android13-debug.apk](https://github.com/175cc/Eta/releases/latest/download/Eta-android13-debug.apk) — built against upstream and published to Releases automatically.
+
 [简体中文](README.md) | **English**
 
 [![GitHub Stars](https://img.shields.io/github/stars/Mangi-11/Eta?logo=github&label=Stars&color=1677FF)](https://github.com/Mangi-11/Eta/stargazers)
