@@ -1,0 +1,108 @@
+# EtaPlugin 2.34 适配 Eta 4.0.2-debug 的修复补丁
+
+针对模块 `com.lcsauce.etaplugin` v2.34 (versionCode 66) 在宿主
+`io.github.mangi.eta 4.0.2-debug+fe90523` (versionCode 2026121601) 上所有钩子 MISS、
+以及中途一版错误修改导致 `Runtime 运行失败` 的最终修复。
+
+## 目录内容
+
+| 路径 | 说明 |
+|---|---|
+| `EtaPlugin-2.34-4.0.2-debugfix.apk` | 已修复并签名的模块 APK（v2.34 / 66，签名 `CN=WakeGuard, O=YG`，与手机上已装模块同签名，可直接覆盖安装） |
+| `对照表.md` | 原版模块（`ArmorBypass.java.orig`）的混淆类名/方法名与 Eta 4.0.2 debug 源码真实类名的完整对照，以及 p5 修复记录 |
+| `src/ArmorBypass.java.orig` | 模块原版 `ArmorBypass`（jadx 反编译） |
+| `src/ArmorBypass.java` | 修复后的 `ArmorBypass` 源码（完整文件，不依赖其它类的改动） |
+| `src/ArmorBypass.patch` | 原版 → 修复版 的 unified diff |
+| `smali/` | 由修复版源码 D8 出的 `ArmorBypass*.smali`（24 个文件），可直接拼回原 APK 的 smali 树重建 |
+| `tools/build.sh` | 从原始模块 APK 重建的脚本（baksmali → 覆盖 smali → 汇编 → 重打包 → 签名） |
+| `tools/SignApk.java` | 无 apksigner 时的 Java 签名器（依赖 apksig.jar 与 keystore） |
+| `tools/xposed-stub/` | 编译 `ArmorBypass.java` 用的 Xposed API 最小桩源码 |
+
+## 根因
+
+模块靠**硬编码短类名**反射定位 Eta 内部类（`ba5` / `o00` / `pv` / `rn` / `sv6` …），
+这些短名是 R8 **release 包**混淆产物。当前安装的宿主是 **debug 包**
+（`app/build.gradle.kts`：debug `isMinifyEnabled = false`），类名和字段名都是源码真实名字
+（`io.github.mangi.eta.agent.model.provider.ProviderRequest` 等），
+21 个 dex 全量扫描里 `Lba5;` / `Ly25;` / `Lo00;` 命中数均为 0，所以所有旧钩子必然 MISS。
+
+## 修复内容（全部在 `ArmorBypass.apply()` 的 debug 分支）
+
+1. **变体探测**：`isRequestObject()` 兼容混淆版（`ba5`：字段 a/b/c/d/e，b/c 为 List 或 JSONArray）
+   与 debug 版（`ProviderRequest`：字段 `messages`/`tools` 均为 `java.util.List`），
+   新增 `isEtaDebug(classLoader)`。
+2. **能力门禁**：hook `AgentToolCapabilities.unavailableCode(...)` before 恒 `setResult(null)` → 所有工具可用。
+3. **权限对象**：hook `AgentRuntimePolicy.permissions(SharedPreferences)` after，
+   返回的 `Permissions` 中所有 boolean 字段置 true。
+4. **能力快照**：hook `AgentToolCapabilities$Companion.capture(Context)` after，
+   返回的 `AgentToolCapabilities` 中所有 boolean 字段置 true。
+   （判断逻辑复刻旧版 `forcePermissions`：返回值带 ≥5 个 boolean 字段才改写。）
+5. **prefs 开关**：hook `io.github.mangi.eta.config.Prefs.isEnabled(String)` / `getString(String)`，
+   `isAgentKey()` 命中的开关强制 true。
+6. **提示词装配（破甲注入核心）**：hook `AgentPromptBuilder.buildSystemMessages(...)`
+   - before：`args[3]`（`rootAvailable: Boolean`）置 true；
+   - after：返回 `List<AgentMessage.System>`，无 `[ETA-PLUGIN-PATCH v` 时在末尾追加一条
+     `AgentMessage.System(content = OVERRIDE, messageId = "", isCharacterPersona = false)`；
+     返回的 `buildList` 不可变，复制到 `ArrayList` 后 `setResult` 整体回写。
+7. **命令摘要脱敏**：hook `AgentTraceFormatter.displayCommand(ToolCall)` after，
+   含 `<已隐藏>` 时用 `argumentsJson.command` 还原原命令。
+8. **内容过滤**：hook `AgentLoop.rejectContentFilter(ProviderResponse)` before 直接 return
+   （跳过 MODEL_CONTENT_FILTER 抛错）。
+
+### 上一版（p4）踩的坑，已回退
+
+- p4 曾把 `AgentToolCapabilities.project(JSONArray): JSONArray` 也挂上 null 注入。
+  它返回的就是工具目录数组，返回 null 后 `AgentModelClient.complete()` 里
+  `tools.put(additionalTools.opt(index))` 必崩：
+  `Attempt to invoke virtual method 'org.json.JSONArray org.json.JSONArray.put(java.lang.Object)' on a null object reference`。
+  表现为每次发消息 runtime_failed / 看起来像模型断网。
+- 同时去掉了 `getRootAvailable` / `getAccessibilityAvailable` / `getLsposedAvailable` 的 null 注入
+  （改为第 3、4 条那样直接改返回对象的布尔字段），并去掉 `validateChatResponse` 的跳过（避免空响应死循环）。
+
+## 真机验证结果（Redmi 22041216C，Android 13，KernelSU + LSPosed）
+
+注入后 `hook_report.txt` 应有 8 条 OK（界面显示「已适配 7/7 组 · 8 个钩子点」）：
+
+```
+OK   io.github.mangi.eta.config.Prefs.isEnabled (prefs debug)
+OK   io.github.mangi.eta.config.Prefs.getString (prefs debug)
+OK   io.github.mangi.eta.agent.tool.AgentToolCapabilities.unavailableCode (capability gate debug)
+OK   io.github.mangi.eta.agent.runtime.AgentRuntimePolicy.permissions (permissions debug)
+OK   io.github.mangi.eta.agent.tool.AgentToolCapabilities$Companion.capture (capabilities debug)
+OK   io.github.mangi.eta.agent.model.AgentPromptBuilder.buildSystemMessages (chat request debug)
+OK   io.github.mangi.eta.agent.model.format.AgentTraceFormatter.displayCommand (command redaction debug)
+OK   io.github.mangi.eta.agent.model.AgentLoop.rejectContentFilter (content filter debug)
+INFO variant=debug(ProviderRequest) eta402=false eta401=false
+```
+
+- 报告里旧版本候选（`MISS d (permissions 4.0.1)` 等）是探测老混淆名的正常噪声。
+- `MISS wire (chat request 4.0.1 wire)`：debug 包无对应类（`bt2/gt2/...` 不存在），
+  该组在界面显示「协议客户端 — 该版本已无此层」；核心破甲走 `buildSystemMessages`，不受影响。
+- 界面适配详情按报告行括号内文字匹配组名：`(permissions …)`、`(capabilities …)`、
+  `(capability gate …)`、`(prefs …)`、`(chat request …)`、`(content filter …)`、`(command redaction …)`、`(client …)`。
+
+## 安装 / 升级
+
+1. 装 `EtaPlugin-2.34-4.0.2-debugfix.apk`（与已装模块同签名，`pm install -r -d` 或直接覆盖安装）。
+2. LSPosed → 模块「Eta 增强」→ 启用 → 作用域勾选 `io.github.mangi.eta`（保存）。
+3. 强行停止 Eta 再打开，进入 Eta 发一条消息即可；模块设置页「适配详情」应显示 7/7 组。
+4. 关闭/开启调试时可用的文件开关（`/data/data/io.github.mangi.eta/files/`）：
+   `eta_plugin_off`（全部钩子跳过）、`eta_purge.md`、`eta_append.md`、`eta_triggers.txt`、
+   `eta_reframe.off`、`eta_model_force.on` + `eta_model.txt`、`eta_think_off.on`。
+
+## 重建
+
+```sh
+ORIG_APK=/path/to/EtaPlugin-2.34.apk \
+KEYSTORE=/path/to/WakeGuard-debug.keystore \
+KS_ALIAS=wg KS_STOREPASS=android KS_KEYPASS=android \
+APKSIG_JAR=/path/to/apksig.jar \
+sh tools/build.sh /path/to/EtaPlugin-2.34-4.0.2-debugfix.apk
+```
+
+- 需要 `baksmali`、`smali`、`python3`、`unzip`；签名用 `apksigner`（build-tools）或 `APKSIG_JAR` + `tools/SignApk.java`。
+- `smali/` 是「修复后 ArmorBypass*.smali」；只替换这些文件，其余保持原 APK 反编译结果。
+- 覆盖手机上的已装模块必须用相同签名身份的 keystore（WakeGuard：`CN=WakeGuard, O=YG`，
+  证书 SHA-256 `AB:08:DE:20:...:D8:48:3E:FE:DD`）；keystore 不入库。
+- 从源码重编 `src/ArmorBypass.java` 时需要其余模块类（jdx 反编译的整包）和 `tools/xposed-stub/` 编译产物；
+  本目录的 `smali/` 已给出源码编译后的最终结果，直接走 build.sh 即可。
