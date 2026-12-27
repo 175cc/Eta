@@ -2,7 +2,9 @@
 
 > **本仓库是 [Mangi-11/Eta](https://github.com/Mangi-11/Eta) 的 fork，修复 Android 13（API 33）适配。** 原版自 4.0 起要求 Android 14，本 fork 在构建时把最低系统压回 33，API 34 专属能力运行时降级。
 >
-> **APK 直链**：[Eta-android13-debug.apk](https://github.com/175cc/Eta/releases/latest/download/Eta-android13-debug.apk) —— 跟随上游构建，自动发布到 Release。
+> **本地构建**：应用 `patches/android13-support.patch` 后执行 `.\gradlew.bat :app:assembleDebug`，产物位于 `app\build\outputs\apk\debug\`；完整流程见 [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md)。
+>
+> **适配范围**：Android 13 适配与补丁仅针对当前上游 `v4.0.3`（versionCode `2026122601`）验证；上游后续更新需重新同步适配，不保证直接兼容。
 
 **简体中文** | [English](README_EN.md)
 

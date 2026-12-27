@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """上游更新预检：在把上游合并进 fork 之前，判断这次改动会不会破坏 Android 13 适配。
 
-为什么需要它：云端构建能回答「编译通过吗」，但回答不了「为什么」——
-一次 push 到看到失败结论要几分钟，而失败的根因往往只是"上游动了一个补丁覆盖的文件"。
+为什么需要它：本地构建能回答「编译通过吗」，但回答不了「为什么」——
+一次完整的 lint + assembleDebug 要十几分钟，而失败的根因往往只是"上游动了一个补丁覆盖的文件"。
 本脚本只用 git + python，不需要 JDK / Android SDK，几秒内给出四类判断：
 
   1. 差异规模     上游新增多少提交、动了哪些文件
   2. 冲突风险     上游改的文件是否与 Android 13 补丁覆盖的文件重合
   3. 漏门风险     上游新代码是否用了 API 34 专属符号、而附近没有 SDK_INT 版本门
-  4. 构建常量     上游是否抬高了 minSdk / eta_api / versionCode，
+  4. 构建常量     上游是否抬高了 minSdk / eta_api / versionCode（4.0.3 起在 version.properties），
                   以及 replay-android13.py 依赖的文件结构是否仍在
 
 以及最关键的第五项：
@@ -254,8 +254,6 @@ def replay_precondition_issues(gradle: str, terminal: str) -> list[str]:
     if "etaPermissionPrefix" not in gradle:
         if not re.search(r"^[ \t]*targetSdk[ \t]*=[ \t]*\d+", gradle, re.MULTILINE):
             issues.append("app/build.gradle.kts 需要插入占位符，但找不到 targetSdk 赋值")
-    if "applicationIdSuffix" in gradle:
-        issues.append("app/build.gradle.kts 出现 applicationIdSuffix，replay 会拒绝继续")
     if "可直接覆盖安装到已装发版包" not in gradle:
         if not re.search(r"^[ \t]*debug[ \t]*\{", gradle, re.MULTILINE):
             issues.append("app/build.gradle.kts 找不到 debug { } 块")
@@ -377,22 +375,29 @@ def main() -> int:
 
     gradle_text = show_upstream("app/build.gradle.kts")
     terminal_text = show_upstream("scripts/build-terminal-native.sh")
-    for text, pattern, label in [
-        (gradle_text, r"^\s*minSdk\s*=\s*(\d+)", "minSdk"),
-        (gradle_text, r"^\s*versionCode\s*=\s*(\d+)", "versionCode"),
-        (gradle_text, r'^\s*versionName\s*=\s*"([^"]+)"', "versionName"),
-        (terminal_text, r"^eta_api=(\d+)", "eta_api"),
+    version_text = show_upstream("version.properties")
+    # 4.0.3 起 versionCode / versionName 挪到根目录 version.properties；旧版仍写在 build.gradle.kts
+    version_source = version_text if version_text is not None else gradle_text
+    version_label = "version.properties" if version_text is not None else "app/build.gradle.kts"
+    for text, pattern, label, source in [
+        (gradle_text, r"^\s*minSdk\s*=\s*(\d+)", "minSdk", "app/build.gradle.kts"),
+        (version_source, r"^\s*versionCode\s*=\s*(\d+)", "versionCode", version_label),
+        (version_source, r'^\s*versionName\s*=\s*"?([^"\s#]+)"?', "versionName", version_label),
+        (terminal_text, r"^eta_api=(\d+)", "eta_api", "scripts/build-terminal-native.sh"),
     ]:
         if text is None:
             print(f"  {label:12} 上游无此文件")
             continue
         match = re.search(pattern, text, re.MULTILINE)
-        print(f"  {label:12} = {match.group(1) if match else '(未找到)'}")
+        value = match.group(1) if match else "(未找到)"
+        print(f"  {label:12} = {value}  ({source})")
 
     if gradle_text is None or terminal_text is None:
         replay_issues = ["缺少 app/build.gradle.kts 或 scripts/build-terminal-native.sh，replay 无法执行"]
     else:
         replay_issues = replay_precondition_issues(gradle_text, terminal_text)
+        if "version.properties" in gradle_text and version_text is None:
+            replay_issues.append("app/build.gradle.kts 依赖 version.properties，但上游缺少该文件")
     if replay_issues:
         risky = 1
         print("\n  上游结构变化会让构建期重放脚本失败：")
@@ -431,14 +436,17 @@ def main() -> int:
 
     section("结论")
     if risky == 0:
-        print("未发现风险。可以合并上游并直接构建：")
-        print("  GitHub 网页点 Sync fork，或在 Actions 里手动 Run workflow")
+        print("未发现风险。可以合并上游并本地构建：")
+        print("  git fetch upstream && git merge upstream/main")
+        print("  bash scripts/apply-android13-patch.sh patches/android13-support.patch")
+        print("  python scripts/replay-android13.py . && python scripts/pack_native.py .")
+        print("  .\\gradlew.bat :app:lintDebug :app:assembleDebug")
         return 0
     print("发现风险，建议按以下顺序处理：")
     print("  1) 本地合并上游：git fetch upstream && git merge upstream/main")
     print("  2) 解冲突时保留上游逻辑，给新增 API 34 调用补版本门")
-    print("  3) 更新补丁基线：python3 scripts/regenerate-a13-patch.py")
-    print("  4) 重跑本预检，确认风险清零后再 push")
+    print("  3) 更新补丁基线：python scripts/regenerate-a13-patch.py")
+    print("  4) 重跑本预检，确认风险清零后再本地构建")
     return 1
 
 

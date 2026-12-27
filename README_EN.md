@@ -2,7 +2,9 @@
 
 > **Fork of [Mangi-11/Eta](https://github.com/Mangi-11/Eta) with Android 13 (API 33) support fixed.** Upstream requires Android 14 since 4.0; this fork lowers the minimum back to 33 at build time and degrades API 34-only features at runtime.
 >
-> **Direct APK**: [Eta-android13-debug.apk](https://github.com/175cc/Eta/releases/latest/download/Eta-android13-debug.apk) — built against upstream and published to Releases automatically.
+> **Local build**: apply `patches/android13-support.patch`, then run `.\gradlew.bat :app:assembleDebug`; the APK is written to `app\build\outputs\apk\debug\`. See [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md) for the full flow.
+>
+> **Scope**: the Android 13 adaptation and patch are verified only against the current upstream `v4.0.3` (versionCode `2026122601`); later upstream updates require re-adaptation and are not guaranteed to work as-is.
 
 [简体中文](README.md) | **English**
 

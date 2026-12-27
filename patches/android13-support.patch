@@ -1,27 +1,35 @@
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 88145d38..c6163a68 100644
+index 65623607..5ddd7e6a 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -37,11 +37,12 @@
-         tools:ignore="QueryAllPackagesPermission" />
+@@ -47,17 +47,18 @@
+         tools:ignore="ProtectedPermissions" />
      <uses-permission android:name="android.permission.VIBRATE" />
  
-+    <!-- 权限名全局唯一：随 applicationId 派生，Debug 测试包不会与发版包冲突。 -->
++    <!-- 权限名固定为发版包前缀：Debug 与 Release 共用同一套签名权限，可互相覆盖安装。 -->
      <permission
--        android:name="io.github.mangi.eta.permission.CONTROL_ACCESSIBILITY_PROTECTION"
+-        android:name="${applicationId}.permission.CONTROL_ACCESSIBILITY_PROTECTION"
 +        android:name="${etaPermissionPrefix}.permission.CONTROL_ACCESSIBILITY_PROTECTION"
          android:protectionLevel="signature" />
  
--    <uses-permission android:name="io.github.mangi.eta.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
+-    <uses-permission android:name="${applicationId}.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
 +    <uses-permission android:name="${etaPermissionPrefix}.permission.CONTROL_ACCESSIBILITY_PROTECTION" />
+ 
+     <permission
+-        android:name="${applicationId}.permission.CONTROL_ASSISTANT_SELECTION"
++        android:name="${etaPermissionPrefix}.permission.CONTROL_ASSISTANT_SELECTION"
+         android:protectionLevel="signature" />
+ 
+-    <uses-permission android:name="${applicationId}.permission.CONTROL_ASSISTANT_SELECTION" />
++    <uses-permission android:name="${etaPermissionPrefix}.permission.CONTROL_ASSISTANT_SELECTION" />
  
      <queries>
          <package android:name="com.google.android.googlequicksearchbox" />
-@@ -201,7 +202,7 @@
+@@ -220,7 +221,7 @@
  
          <provider
              android:name=".agent.accessibility.AgentAccessibilityHealthProvider"
--            android:authorities="io.github.mangi.eta.accessibility.health"
+-            android:authorities="${applicationId}.accessibility.health"
 +            android:authorities="${etaHealthAuthority}"
              android:exported="true"
              android:grantUriPermissions="false"
@@ -76,10 +84,10 @@ index 6516a9a1..0bef3872 100644
              .setPackage(AccessibilityProtectionProtocol.RECEIVER_PACKAGE)
              .putExtra(
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt
-index 4a68592e..75acbc12 100644
+index 21b95c7a..b1778760 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/accessibility/AccessibilityProtectionProtocol.kt
-@@ -8,6 +8,8 @@ import android.os.Bundle
+@@ -9,6 +9,8 @@ import io.github.mangi.eta.BuildConfig
   *
   * 控制广播由 signature 权限、协议版本和发送者 UID 共同校验；健康检查 Provider
   * 只接受 system UID。协议不授予 App 写 Secure Settings 的能力。
@@ -290,7 +298,7 @@ index 02f106a1..ba4c2eff 100644
          } catch (failure: RuntimeException) {
              startRejected = true
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt
-index 57bfc552..9603306c 100644
+index 99872362..a92cbe93 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentRuntimeService.kt
 @@ -12,6 +12,7 @@ import android.content.Context
@@ -301,7 +309,7 @@ index 57bfc552..9603306c 100644
  import android.os.Bundle
  import android.os.Handler
  import android.os.IBinder
-@@ -1201,7 +1202,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
+@@ -1208,7 +1209,10 @@ internal class AgentRuntimeService : Service(), LifecycleOwner, SavedStateRegist
                  }
              }
          val options = ActivityOptions.makeBasic().apply {
@@ -313,45 +321,8 @@ index 57bfc552..9603306c 100644
          }
          val launched = runCatching {
              PendingIntent.getActivity(
-diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt
-index 5b02977f..3e3deeaf 100644
---- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt
-+++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/EntrySurfaceGuard.kt
-@@ -133,7 +133,8 @@ internal class EntrySurfaceGuard private constructor(
-             return EntrySurfaceGuard(packageName, logger, ownedSurfaceDismissal)
-         }
- 
--        private const val ETA_PACKAGE_NAME = "io.github.mangi.eta"
-+        // 语音浮窗归属判定跟随实际 applicationId，Debug 测试包不能被当作发版包。
-+        private val ETA_PACKAGE_NAME: String = io.github.mangi.eta.BuildConfig.APPLICATION_ID
-         private const val NANOS_PER_MILLISECOND = 1_000_000L
-     }
- }
-diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt
-index 8fdbb6f5..7854b1e8 100644
---- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt
-+++ b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/ipc/AgentRuntimeWire.kt
-@@ -15,6 +15,7 @@ import io.github.mangi.eta.agent.model.AgentConversationCodec
- import io.github.mangi.eta.agent.model.provider.AgentModelClient
- import io.github.mangi.eta.agent.subagent.AgentSubagentToolCatalog
- import io.github.mangi.eta.agent.subagent.SubagentActivitySnapshot
-+import io.github.mangi.eta.BuildConfig
- import io.github.mangi.eta.config.Prefs
- import io.github.mangi.eta.data.model.CustomBody
- import io.github.mangi.eta.data.model.CustomHeader
-@@ -111,7 +112,9 @@ internal object AgentRuntimeWire {
-     /** client -> service：单独取消当前活跃 run 中的某一个子智能体实例，不中断父运行或兄弟实例。 */
-     const val MSG_CANCEL_SUBAGENT = 20
- 
--    private const val MODULE_PACKAGE = "io.github.mangi.eta"
-+    // 绑定目标必须跟随实际 applicationId：Debug 测试包为 io.github.mangi.eta.test，
-+// 写死发版包名会导致 Runtime 服务绑定失败。
-+    private val MODULE_PACKAGE: String = BuildConfig.APPLICATION_ID
-     private const val SERVICE_CLASS = "io.github.mangi.eta.agent.runtime.AgentRuntimeService"
- 
-     private const val KEY_TYPE = "type"
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt
-index 0cff7369..2a92feed 100644
+index 542f98e3..9878142d 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/scheduler/ScheduledTaskRunner.kt
 @@ -2,6 +2,7 @@ package io.github.mangi.eta.agent.scheduler
@@ -360,17 +331,17 @@ index 0cff7369..2a92feed 100644
  import android.content.Context
 +import android.os.Build
  import android.os.PowerManager
+ import androidx.annotation.VisibleForTesting
  import io.github.mangi.eta.EtaApp
- import io.github.mangi.eta.R
-@@ -11,6 +12,7 @@ import io.github.mangi.eta.agent.runtime.AgentExecutionService
- import io.github.mangi.eta.agent.runtime.archive.AgentExternalArchivePayload
+@@ -13,6 +14,7 @@ import io.github.mangi.eta.agent.runtime.archive.AgentExternalArchivePayload
+ import io.github.mangi.eta.agent.runtime.archive.AgentRuntimeResultStore
  import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeClient
  import io.github.mangi.eta.agent.runtime.ipc.AgentRuntimeWire
 +import io.github.mangi.eta.agent.virtualdisplay.CanvasRoutingPolicy
  import io.github.mangi.eta.config.Prefs
  import io.github.mangi.eta.core.AndroidAgentLogger
  import io.github.mangi.eta.core.AppStrings
-@@ -580,7 +582,8 @@ internal object ScheduledTaskRunner {
+@@ -715,7 +717,8 @@ internal object ScheduledTaskRunner {
          val keyguard = context.getSystemService(KeyguardManager::class.java)
          val isLocked = keyguard?.isKeyguardLocked == true
          if (!isLocked) return false
@@ -381,20 +352,10 @@ index 0cff7369..2a92feed 100644
          return !virtualDisplayPossible
      }
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
-index a834ba15..0eae18b1 100644
+index dfb70d31..0cc0ec36 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
-@@ -16,6 +16,9 @@ internal object CanvasRoutingPolicy {
- 
-     const val VIRTUAL_DISPLAY_NAME = "EtaAgentVirtualDisplay"
- 
-+    /** 自身包名跟随实际 applicationId，Debug 测试包不会被误判为发版包。 */
-+    private val SELF_PACKAGE: String = io.github.mangi.eta.BuildConfig.APPLICATION_ID
-+
-     // DisplayManager 公开与内部受信任虚拟屏标志位（AOSP DisplayManager.java）
-     const val FLAG_PUBLIC = 1 shl 0
-     const val FLAG_PRESENTATION = 1 shl 1
-@@ -60,6 +63,9 @@ internal object CanvasRoutingPolicy {
+@@ -61,6 +61,9 @@ internal object CanvasRoutingPolicy {
              FLAG_OWN_FOCUS or
              FLAG_STEAL_TOP_FOCUS_DISABLED
  
@@ -404,24 +365,6 @@ index a834ba15..0eae18b1 100644
      fun hasRequiredDisplayFlags(flags: Int): Boolean {
          val required = DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
          return flags and required == required
-@@ -186,7 +192,7 @@ internal object CanvasRoutingPolicy {
-         requested: RequestedDisplay = RequestedDisplay.AUTO,
-         targetPackage: String? = null,
-         foregroundPackageOnMainDisplay: String? = null,
--        ownPackage: String = "io.github.mangi.eta",
-+        ownPackage: String = SELF_PACKAGE,
-     ): CanvasTarget = decideLaunchPlan(
-         virtualDisplayEnabled = virtualDisplayEnabled,
-         backendAvailable = backendAvailable,
-@@ -202,7 +208,7 @@ internal object CanvasRoutingPolicy {
-         requested: RequestedDisplay = RequestedDisplay.AUTO,
-         targetPackage: String? = null,
-         foregroundPackageOnMainDisplay: String? = null,
--        ownPackage: String = "io.github.mangi.eta",
-+        ownPackage: String = SELF_PACKAGE,
-     ): CanvasLaunchPlan {
-         if (!virtualDisplayEnabled) return CanvasLaunchPlan(CanvasTarget.MAIN_DISPLAY, "virtual_disabled")
-         if (!backendAvailable) return CanvasLaunchPlan(CanvasTarget.MAIN_DISPLAY, "backend_unavailable")
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
 index 214d355e..c39c7a50 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
@@ -591,11 +534,72 @@ index 925dd16b..da5e8f5e 100644
      }.getOrNull()
  
      private data class HandoffMoveOutcome(
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/AssistantControlClient.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/AssistantControlClient.kt
+index 744a8d59..c2b01197 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/AssistantControlClient.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/AssistantControlClient.kt
+@@ -4,6 +4,7 @@ import android.app.BroadcastOptions
+ import android.content.BroadcastReceiver
+ import android.content.Context
+ import android.content.Intent
++import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+ import io.github.mangi.eta.config.AssistantControlProtocol
+@@ -49,20 +50,34 @@ internal object AssistantControlClient {
+         }
+ 
+         try {
+-            // Android 14 起广播默认不附带发送者 UID，system_server 后端必须核验发送者身份。
+-            val options = BroadcastOptions.makeBasic()
+-                .setShareIdentityEnabled(true)
+-                .toBundle()
+-            appContext.sendOrderedBroadcast(
+-                intent,
+-                null,
+-                options,
+-                resultReceiver,
+-                mainHandler,
+-                AssistantControlProtocol.RESULT_UNAVAILABLE,
+-                null,
+-                null,
+-            )
++            // Android 14 起广播默认不附带发送者 UID，需显式开启身份共享并由 system_server 核验；
++            // BroadcastOptions 的公开 API 与带 options 的 sendOrderedBroadcast 重载自 API 34 起才有，
++            // Android 13 使用 API 1 的旧重载（旧系统默认附带发送者身份）。
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++                val options = BroadcastOptions.makeBasic()
++                    .setShareIdentityEnabled(true)
++                    .toBundle()
++                appContext.sendOrderedBroadcast(
++                    intent,
++                    null,
++                    options,
++                    resultReceiver,
++                    mainHandler,
++                    AssistantControlProtocol.RESULT_UNAVAILABLE,
++                    null,
++                    null,
++                )
++            } else {
++                appContext.sendOrderedBroadcast(
++                    intent,
++                    null,
++                    resultReceiver,
++                    mainHandler,
++                    AssistantControlProtocol.RESULT_UNAVAILABLE,
++                    null,
++                    null,
++                )
++            }
+         } catch (_: RuntimeException) {
+             if (onResult != null) {
+                 mainHandler.post { onResult(SyncStatus.UNAVAILABLE) }
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt
-index 0ff2a503..9163833a 100644
+index ba60ee67..9df1593c 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/voice/EtaAssistantOverlayService.kt
-@@ -865,7 +865,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
+@@ -904,7 +904,9 @@ internal class EtaAssistantOverlayService : Service(), LifecycleOwner, SavedStat
              creatorOptions.toBundle(),
          )
          val senderOptions = ActivityOptions.makeBasic().apply {
@@ -630,21 +634,6 @@ index 01c6e77c..f6fa1f5d 100644
          }
      }
  }
-diff --git a/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt b/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt
-index 5440e7eb..0c91d914 100644
---- a/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt
-+++ b/app/src/main/kotlin/io/github/mangi/eta/core/ModuleConfig.kt
-@@ -5,6 +5,10 @@ internal object ModuleConfig {
-     const val HOT_PATH_LOG_WINDOW_MS = 60_000L
- 
-     const val GOOGLE_PACKAGE = "com.google.android.googlequicksearchbox"
-+    /**
-+     * LSPosed 增强的目标包名固定指向发版包：Hook 侧校验的是发版进程的调用方身份，
-+     * Debug 测试包（applicationIdSuffix=.test）不参与系统级增强。
-+     */
-     const val ETA_PACKAGE = "io.github.mangi.eta"
-     const val COLOROS_MEMORY_PACKAGE = "com.oplus.aimemory"
-     const val XIAOAI_PACKAGE = "com.miui.voiceassist"
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt
 index 60987b98..e4c69297 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/hook/colordirect/ColorDirectHooks.kt
@@ -674,7 +663,7 @@ index 60987b98..e4c69297 100644
  
      private fun isDoubleFingerCollectIntent(intent: Intent?, startInfoClass: Class<*>?): Boolean {
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt
-index 2f893c01..627a3169 100644
+index 3be61833..08b7bcec 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/hook/system/AccessibilityServiceEnforcer.kt
 @@ -10,6 +10,7 @@ import android.content.IntentFilter
@@ -685,7 +674,7 @@ index 2f893c01..627a3169 100644
  import android.os.Bundle
  import android.os.Handler
  import android.os.SystemClock
-@@ -56,6 +57,8 @@ internal class AccessibilityServiceEnforcer(
+@@ -57,6 +58,8 @@ internal class AccessibilityServiceEnforcer(
      private var lastRestoreLogAt = 0L
  
      fun start(context: Context) {
@@ -694,7 +683,7 @@ index 2f893c01..627a3169 100644
          if (!started.compareAndSet(false, true)) return
          if (!schedule(context, reason = "system_ready", delayMs = 0L)) {
              started.set(false)
-@@ -275,7 +278,8 @@ internal class AccessibilityServiceEnforcer(
+@@ -276,7 +279,8 @@ internal class AccessibilityServiceEnforcer(
  
      private fun createControlReceiver(): BroadcastReceiver = object : BroadcastReceiver() {
          override fun onReceive(receiverContext: Context, intent: Intent) {
@@ -704,6 +693,23 @@ index 2f893c01..627a3169 100644
              val senderUid = sentFromUid
              val ordered = isOrderedBroadcast
              val action = intent.action
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/system/AssistantManager.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/system/AssistantManager.kt
+index 5063289b..6ecbd5d9 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/hook/system/AssistantManager.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/hook/system/AssistantManager.kt
+@@ -1169,9 +1169,12 @@ internal object AssistantManager {
+     }
+ 
+     private fun ensureControlReceiverRegistered(context: Context, logger: ModuleLogger) {
++        // 受权实时同步依赖 API 34 的广播发送者 UID/有序广播身份，Android 13 不注册该控制入口。
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+         if (!controlReceiverRegistered.compareAndSet(false, true)) return
+         val receiver = object : BroadcastReceiver() {
+             override fun onReceive(receiverContext: Context, intent: Intent) {
++                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+                 val senderUid = sentFromUid
+                 val ordered = isOrderedBroadcast
+                 val action = intent.action
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt b/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt
 index 5a0d26a1..88064302 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/hook/system/VirtualDisplaySystemHooks.kt
@@ -795,10 +801,10 @@ index 7c861e93..26524170 100644
      }
      val settings by McpServerHostSettingsRepository.settings.collectAsStateWithLifecycle()
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt b/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt
-index 180e70d5..5eb21069 100644
+index f52f8c26..c45d14b2 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/ui/screens/settings/SettingsScreen.kt
-@@ -673,7 +673,7 @@ private fun SettingsPageContent(
+@@ -729,7 +729,7 @@ private fun SettingsPageContent(
                          }
                      },
                  )
@@ -1016,10 +1022,10 @@ index 3f95d5f3..27c6d2fe 100644
      @Test
      fun legacySearchSuggestionsEventsAreIgnoredAndBlockSourcesRoundTrip() {
 diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
-index e8db1567..ed77a87b 100644
+index bd25af88..63cf500a 100644
 --- a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
 +++ b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
-@@ -116,6 +116,13 @@ class CanvasRoutingPolicyTest {
+@@ -117,6 +117,13 @@ class CanvasRoutingPolicyTest {
          assertTrue((flags and CanvasRoutingPolicy.FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
      }
  

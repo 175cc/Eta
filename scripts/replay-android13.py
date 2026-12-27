@@ -7,7 +7,8 @@
   app/build.gradle.kts
     1. minSdk = 33（含说明注释）
     2. defaultConfig 内签名权限与 Provider authority 占位符
-    3. 禁止 applicationIdSuffix（会破坏覆盖安装）
+    3. 移除 debug 的 applicationIdSuffix（上游 4.0.3 起默认 .debug，会破坏覆盖安装
+       并让 LSPosed 模块作用域对不上）
     4. debug 块覆盖安装说明注释
     5. 单元测试 JVM 补 -Xmx3g
   scripts/build-terminal-native.sh
@@ -28,6 +29,7 @@ GRADLE_MIN_SDK_PATTERN = re.compile(r"^[ \t]*minSdk[ \t]*=[ \t]*\d+", re.MULTILI
 GRADLE_TARGET_SDK_PATTERN = re.compile(r"^([ \t]*)targetSdk[ \t]*=[ \t]*\d+", re.MULTILINE)
 GRADLE_DEBUG_PATTERN = re.compile(r"^([ \t]*)debug[ \t]*\{", re.MULTILINE)
 GRADLE_JVM_ARGS_PATTERN = re.compile(r"^([ \t]*)it\.jvmArgs\(", re.MULTILINE)
+GRADLE_APP_ID_SUFFIX_PATTERN = re.compile(r"^([ \t]*)applicationIdSuffix[ \t]*=[ \t]*.*$", re.MULTILINE)
 GRADLE_MIN_SDK_33_PATTERN = re.compile(r"^[ \t]*minSdk[ \t]*=[ \t]*33\b", re.MULTILINE)
 # 上游的 eta_api 可能继续上调（34→35→…），一律压回 33，不能只认 34。
 TERMINAL_API_PATTERN = re.compile(r"^eta_api=\d+", re.MULTILINE)
@@ -47,6 +49,7 @@ DEBUG_COMMENT = [
     "// 与发版包保持同一 applicationId：可直接覆盖安装到已装发版包（需核心破解跳过签名校验）。",
     "// 权限名与 Provider authority 因此沿用 defaultConfig 定值，不派生子包名。",
 ]
+APP_ID_SUFFIX_COMMENT = "// Android 13 适配：Debug 与 Release 共用发版包名，可覆盖安装原版并保持 LSPosed 模块作用域不变。"
 JVM_ARGS_COMMENT = "// 备份流式测试会构造数十 MB 的大字段样本，默认堆在 CI runner 上会 OOM。"
 JVM_ARGS_FLAG = '"-Xmx3g",'
 
@@ -97,9 +100,13 @@ def replay_gradle(path: pathlib.Path) -> bool:
             lambda m: f"{m.group(0)}{nl}{nl}{body}{nl}", text, count=1
         )
 
-    # 3) debug 块不得派生子包名
-    if "applicationIdSuffix" in text:
-        raise SystemExit(f"{GRADLE} 中仍存在 applicationIdSuffix，会破坏覆盖安装，需人工删除。")
+    # 3) debug 块不得派生子包名：把赋值行替换为说明注释，而不是直接删除，保留上游意图痕迹
+    if GRADLE_APP_ID_SUFFIX_PATTERN.search(text):
+        text = GRADLE_APP_ID_SUFFIX_PATTERN.sub(
+            lambda m: f"{m.group(1)}{APP_ID_SUFFIX_COMMENT}", text, count=1
+        )
+    if re.search(r"^[ \t]*applicationIdSuffix\b", text, re.MULTILINE):
+        raise SystemExit(f"{GRADLE} 中仍存在 applicationIdSuffix 赋值，会破坏覆盖安装，需人工处理。")
 
     # 4) debug 块补覆盖安装说明注释
     if "可直接覆盖安装到已装发版包" not in text:
