@@ -4,7 +4,7 @@
 → 本地 lint / assembleDebug → 校验 APK → 重建补丁基线。全程不依赖 GitHub Actions，
 APK 全部在本地产出。
 
-> **当前适配基线**：Eta `v4.0.3`（versionCode `2026122601`，本地合并提交 `28994669`）。
+> **当前适配基线**：Eta `v4.0.5`（versionCode `2026123101`，上游 `fbeb93f0`）。
 > 本补丁、脚本与模块适配仅对该版本验证；上游更新后必须按本文流程重新同步适配，不保证直接兼容。
 
 ## 本地环境
@@ -27,7 +27,7 @@ APK 全部在本地产出。
 |---|---|---|
 | 差异规模 | 上游新增多少提交、动了哪些文件 | — |
 | 冲突风险 | 上游改的文件是否与补丁覆盖的文件重合 | 构建时补丁打不上 |
-| 漏门风险 | 上游新代码是否用了 API 34 符号却无版本门 | Lint 报 NewApi，或 Android 13 上崩溃 |
+| 漏门风险 | 上游新代码是否用了 API 34+ 符号却无版本门（`SDK_INT >= 34` 及更高阈值均视为有效门） | Lint 报 NewApi，或 Android 13 上崩溃 |
 | 构建常量 | 上游是否抬高 minSdk / eta_api / versionCode（4.0.3 起 versionCode/versionName 在 `version.properties`），重放脚本的结构前提是否还在 | 重放脚本报错退出，构建失败 |
 | 补丁试应用 | 在临时工作树里真跑一次 `git apply --check --3way` | 精确列出冲突文件 |
 
@@ -52,7 +52,7 @@ python scripts\pack_native.py .
 
 # 5. 拆 APK 校验 minSdk=33、包名、原生库
 & 'D:\Program Files\Git\bin\bash.exe' scripts/verify-apk.sh `
-  app/build/outputs/apk/debug/Eta-v4.0.3-debug.apk 33 io.github.mangi.eta
+  app/build/outputs/apk/debug/Eta-v4.0.5-debug.apk 33 io.github.mangi.eta
 
 # 6. 构建完成后丢弃构建期适配改动，保持工作区对上游「只新增文件」，Sync fork 才能一直干净
 git checkout HEAD -- app scripts/build-terminal-native.sh

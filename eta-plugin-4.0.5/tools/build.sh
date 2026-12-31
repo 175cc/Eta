@@ -9,7 +9,7 @@
 #   KEYSTORE=/path/to/WakeGuard-debug.keystore \
 #   KS_ALIAS=wg KS_STOREPASS=android KS_KEYPASS=android \
 #   [APKSIG_JAR=/path/to/apksig.jar] \
-#   sh build.sh /path/to/EtaPlugin-2.34-4.0.3-debugfix.apk
+#   sh build.sh /path/to/EtaPlugin-2.34-4.0.5-debugfix.apk
 #
 # 不设 KEYSTORE 只产出未签名 APK（out.unsigned.apk），需自行签名后安装。
 # 注意：覆盖安装手机上的 Eta 增强必须使用同一签名身份的 keystore（本机为 CN=WakeGuard, O=YG）。
@@ -17,7 +17,7 @@ set -e
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(dirname "$here")
-OUT=${1:-"$root/EtaPlugin-2.34-4.0.3-debugfix.apk"}
+OUT=${1:-"$root/EtaPlugin-2.34-4.0.5-debugfix.apk"}
 : "${ORIG_APK:?需要 ORIG_APK=/path/to/EtaPlugin-2.34.apk}"
 : "${KEYSTORE:?需要 KEYSTORE=/path/to/WakeGuard-debug.keystore}"
 : "${KS_ALIAS:=wg}"

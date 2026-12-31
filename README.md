@@ -4,7 +4,7 @@
 >
 > **本地构建**：应用 `patches/android13-support.patch` 后执行 `.\gradlew.bat :app:assembleDebug`，产物位于 `app\build\outputs\apk\debug\`；完整流程见 [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md)。
 >
-> **适配范围**：Android 13 适配与补丁仅针对当前上游 `v4.0.3`（versionCode `2026122601`）验证；上游后续更新需重新同步适配，不保证直接兼容。
+> **适配范围**：Android 13 适配与补丁仅针对当前上游 `v4.0.5`（versionCode `2026123101`）验证；上游后续更新需重新同步适配，不保证直接兼容。
 
 **简体中文** | [English](README_EN.md)
 

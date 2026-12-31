@@ -1,25 +1,25 @@
-# EtaPlugin 2.34 适配 Eta 4.0.3-debug 的修复补丁
+# EtaPlugin 2.34 适配 Eta 4.0.5-debug 的修复补丁
 
 针对模块 `com.lcsauce.etaplugin` v2.34 (versionCode 66) 在宿主
-`io.github.mangi.eta 4.0.3-debug` (versionCode 2026122601) 上所有钩子 MISS、
+`io.github.mangi.eta 4.0.5-debug` (versionCode 2026123101) 上所有钩子 MISS、
 以及中途一版错误修改导致 `Runtime 运行失败` 的最终修复。
 
-> 4.0.3 同步复核（2026-12-27）：8 个 debug 钩子的目标类/方法签名在 4.0.3 中全部保持不变，
-> 模块字节码无需改动，`EtaPlugin-2.34-4.0.3-debugfix.apk` 与 4.0.2 修复版是同一签名二进制。
-> 4.0.3 上游给 debug 包加了 `applicationIdSuffix = ".debug"`，本 fork 的 Android 13 重放脚本
+> 4.0.5 同步复核（2026-12-31）：8 个 debug 钩子的目标类/方法签名在 4.0.5 中全部保持不变，
+> 模块字节码无需改动，`EtaPlugin-2.34-4.0.5-debugfix.apk` 与 4.0.2 / 4.0.3 修复版是同一签名二进制。
+> 4.0.3 起上游给 debug 包加了 `applicationIdSuffix = ".debug"`，本 fork 的 Android 13 重放脚本
 > 会移除该后缀，产物包名仍为 `io.github.mangi.eta`，LSPosed 作用域与
 > `/data/data/io.github.mangi.eta/files` 路径继续生效；若装的是上游未改包名的官方 debug 包
 > （包名 `io.github.mangi.eta.debug`），本模块不适用。
 >
 > **适配范围声明**：本目录（EtaPlugin 2.34 修复版 APK、smali/源码、对照表）仅针对当前组合
-> 「Eta 4.0.3-debug（Android 13 适配包，versionCode 2026122601）+ Android 13」验证；
+> 「Eta 4.0.5-debug（Android 13 适配包，versionCode 2026123101）+ Android 13」验证；
 > 不保证对其它 Eta 版本或其它宿主变体生效，上游升级后需重新核对 8 个 debug 钩子目标签名。
 
 ## 目录内容
 
 | 路径 | 说明 |
 |---|---|
-| `EtaPlugin-2.34-4.0.3-debugfix.apk` | 已修复并签名的模块 APK（v2.34 / 66，签名 `CN=WakeGuard, O=YG`，与手机上已装模块同签名，可直接覆盖安装） |
+| `EtaPlugin-2.34-4.0.5-debugfix.apk` | 已修复并签名的模块 APK（v2.34 / 66，签名 `CN=WakeGuard, O=YG`，与手机上已装模块同签名，可直接覆盖安装） |
 | `对照表.md` | 原版模块（`ArmorBypass.java.orig`）的混淆类名/方法名与 Eta 4.0.2 debug 源码真实类名的完整对照，以及 p5 修复记录 |
 | `src/ArmorBypass.java.orig` | 模块原版 `ArmorBypass`（jadx 反编译） |
 | `src/ArmorBypass.java` | 修复后的 `ArmorBypass` 源码（完整文件，不依赖其它类的改动） |
@@ -70,7 +70,7 @@
 - 同时去掉了 `getRootAvailable` / `getAccessibilityAvailable` / `getLsposedAvailable` 的 null 注入
   （改为第 3、4 条那样直接改返回对象的布尔字段），并去掉 `validateChatResponse` 的跳过（避免空响应死循环）。
 
-## 真机验证结果（Redmi 22041216C，Android 13，KernelSU + LSPosed，Eta 4.0.2/4.0.3 debug）
+## 真机验证结果（Redmi 22041216C，Android 13，KernelSU + LSPosed，Eta 4.0.2/4.0.3/4.0.5 debug）
 
 注入后 `hook_report.txt` 应有 8 条 OK（界面显示「已适配 7/7 组 · 8 个钩子点」）：
 
@@ -92,6 +92,18 @@ INFO variant=debug(ProviderRequest) eta402=false eta401=false
 - 界面适配详情按报告行括号内文字匹配组名：`(permissions …)`、`(capabilities …)`、
   `(capability gate …)`、`(prefs …)`、`(chat request …)`、`(content filter …)`、`(command redaction …)`、`(client …)`。
 
+### 4.0.5 变更对钩子的影响（已核对源码）
+
+- `AgentPromptBuilder.buildSystemMessages` 仅更新提示词文案（新增 `show_image` 工具说明），
+  仍为 9 参数、`args[3] = rootAvailable: Boolean`，返回类型与 OVERRIDE 追加逻辑不变。
+- `AgentToolCapabilities.unavailableCode` 仍保留 `(String)` 与 `(String, JSONObject)` 两个重载，
+  模块按方法名挂钩全部重载不受影响；`capture(Context)` 仍位于 Companion，boolean 字段仍足够改写。
+- `AgentTraceFormatter.displayCommand` 新增 `ToolImage` 等分支，终端命令分支仍走
+  `<已隐藏>` 脱敏与 `argumentsJson.command` 还原，语义不变。
+- `Prefs.kt` 仅新增 `show_image` 的旧开关迁移项，`isEnabled(String)` / `getString(String)` 签名不变。
+- `ProviderRequest` / `AgentMessage.System` / `AgentRuntimePolicy.permissions` / `AgentLoop.rejectContentFilter`
+  均无签名变化；`AgentMessage.System(content, messageId, isCharacterPersona)` 构造不变。
+
 ### 4.0.3 变更对钩子的影响（已核对源码）
 
 - `AgentToolCapabilities` 新增 `appFunctionsSdkSupported` / `appFunctionsNativeReady` 两个 boolean
@@ -109,7 +121,7 @@ INFO variant=debug(ProviderRequest) eta402=false eta401=false
 
 ## 安装 / 升级
 
-1. 装 `EtaPlugin-2.34-4.0.3-debugfix.apk`（与已装模块同签名，`pm install -r -d` 或直接覆盖安装）。
+1. 装 `EtaPlugin-2.34-4.0.5-debugfix.apk`（与已装模块同签名，`pm install -r -d` 或直接覆盖安装）。
 2. LSPosed → 模块「Eta 增强」→ 启用 → 作用域勾选 `io.github.mangi.eta`（保存）。
 3. 强行停止 Eta 再打开，进入 Eta 发一条消息即可；模块设置页「适配详情」应显示 7/7 组。
 4. 关闭/开启调试时可用的文件开关（`/data/data/io.github.mangi.eta/files/`）：
@@ -123,7 +135,7 @@ ORIG_APK=/path/to/EtaPlugin-2.34.apk \
 KEYSTORE=/path/to/WakeGuard-debug.keystore \
 KS_ALIAS=wg KS_STOREPASS=android KS_KEYPASS=android \
 APKSIG_JAR=/path/to/apksig.jar \
-sh tools/build.sh /path/to/EtaPlugin-2.34-4.0.3-debugfix.apk
+sh tools/build.sh /path/to/EtaPlugin-2.34-4.0.5-debugfix.apk
 ```
 
 - 需要 `baksmali`、`smali`、`python3`、`unzip`；签名用 `apksigner`（build-tools）或 `APKSIG_JAR` + `tools/SignApk.java`。

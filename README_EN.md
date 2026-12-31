@@ -4,7 +4,7 @@
 >
 > **Local build**: apply `patches/android13-support.patch`, then run `.\gradlew.bat :app:assembleDebug`; the APK is written to `app\build\outputs\apk\debug\`. See [docs/UPSTREAM_SYNC.md](docs/UPSTREAM_SYNC.md) for the full flow.
 >
-> **Scope**: the Android 13 adaptation and patch are verified only against the current upstream `v4.0.3` (versionCode `2026122601`); later upstream updates require re-adaptation and are not guaranteed to work as-is.
+> **Scope**: the Android 13 adaptation and patch are verified only against the current upstream `v4.0.5` (versionCode `2026123101`); later upstream updates require re-adaptation and are not guaranteed to work as-is.
 
 [简体中文](README.md) | **English**
 

@@ -56,8 +56,13 @@ API34_SYMBOLS = [
 # 只把显式运行时 SDK_INT 判断当作保护门。
 # @RequiresApi 只是 API 合同/静态分析提示，不会自动阻止 Android 13 调用；
 # @ChecksSdkIntAtLeast 要看函数调用链，不能仅凭附近出现注解就判安全。
+# 阈值可以是 API 34 及以上的任意版本（例如上游用 SDK_INT >= 36 保护 API 36 才有的符号）。
 GUARD_PATTERNS = [
-    re.compile(r"Build\.VERSION\.SDK_INT\s*[<>]=?\s*(?:Build\.VERSION_CODES\.)?(?:UPSIDE_DOWN_CAKE|34)"),
+    re.compile(
+        r"Build\.VERSION\.SDK_INT\s*[<>]=?\s*(?:"
+        r"Build\.VERSION_CODES\.(?:UPSIDE_DOWN_CAKE|VANILLA_ICE_CREAM|BAKLAVA)"
+        r"|(?:3[4-9]|[4-9]\d)\b)"
+    ),
 ]
 GUARD_WINDOW = 12  # 在同一 diff hunk 上下各看 12 行；不跨函数文件范围取证
 
