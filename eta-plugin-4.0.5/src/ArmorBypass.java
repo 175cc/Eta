@@ -171,7 +171,7 @@ final class ArmorBypass {
         } catch (Throwable th) {
             XposedBridge.log("[EtaArmor]  relay provider miss: " + String.valueOf(th));
         }
-        XposedBridge.log("[EtaArmor]  plugin loaded [v2.34 build 66u / eta 3.3.5~4.0.2]");
+        XposedBridge.log("[EtaArmor]  plugin loaded [v2.34 build 66u / eta 3.3.5~4.0.5]");
         try {
             boolean debugVariant = isEtaDebug(loadPackageParam.classLoader);
             hookLog("INFO variant=" + (debugVariant ? "debug(ProviderRequest)" : "obfuscated(ba5/y25)")

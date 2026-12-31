@@ -1645,7 +1645,7 @@
 
     .line 174
     :goto_6b
-    const-string v0, "[EtaArmor]  plugin loaded [v2.34 build 66u / eta 3.3.5~4.0.2]"
+    const-string v0, "[EtaArmor]  plugin loaded [v2.34 build 66u / eta 3.3.5~4.0.5]"
 
     invoke-static {v0}, Lde/robv/android/xposed/XposedBridge;->log(Ljava/lang/String;)V
 

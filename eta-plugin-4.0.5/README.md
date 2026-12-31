@@ -5,7 +5,9 @@
 以及中途一版错误修改导致 `Runtime 运行失败` 的最终修复。
 
 > 4.0.5 同步复核（2026-12-31）：8 个 debug 钩子的目标类/方法签名在 4.0.5 中全部保持不变，
-> 模块字节码无需改动，`EtaPlugin-2.34-4.0.5-debugfix.apk` 与 4.0.2 / 4.0.3 修复版是同一签名二进制。
+> 钩子逻辑无需改动；已按 4.0.5 源码重新汇编 smali 并打包，启动日志版本区间更新为
+> `eta 3.3.5~4.0.5`，沿用 WakeGuard 签名，可与已装同签名模块覆盖安装。
+> `EtaPlugin-2.34-4.0.5-debugfix.apk` 的 SHA-256：`6904a0ee98f2ed5324447a48984f385e255a96cd6ae1bafb162e858c9c156ef1`。
 > 4.0.3 起上游给 debug 包加了 `applicationIdSuffix = ".debug"`，本 fork 的 Android 13 重放脚本
 > 会移除该后缀，产物包名仍为 `io.github.mangi.eta`，LSPosed 作用域与
 > `/data/data/io.github.mangi.eta/files` 路径继续生效；若装的是上游未改包名的官方 debug 包
@@ -19,7 +21,7 @@
 
 | 路径 | 说明 |
 |---|---|
-| `EtaPlugin-2.34-4.0.5-debugfix.apk` | 已修复并签名的模块 APK（v2.34 / 66，签名 `CN=WakeGuard, O=YG`，与手机上已装模块同签名，可直接覆盖安装） |
+| `EtaPlugin-2.34-4.0.5-debugfix.apk` | 4.0.5 重新汇编并签名的模块 APK（v2.34 / 66，签名 `CN=WakeGuard, O=YG`，与手机上已装模块同签名，可直接覆盖安装） |
 | `对照表.md` | 原版模块（`ArmorBypass.java.orig`）的混淆类名/方法名与 Eta 4.0.2 debug 源码真实类名的完整对照，以及 p5 修复记录 |
 | `src/ArmorBypass.java.orig` | 模块原版 `ArmorBypass`（jadx 反编译） |
 | `src/ArmorBypass.java` | 修复后的 `ArmorBypass` 源码（完整文件，不依赖其它类的改动） |
@@ -70,7 +72,7 @@
 - 同时去掉了 `getRootAvailable` / `getAccessibilityAvailable` / `getLsposedAvailable` 的 null 注入
   （改为第 3、4 条那样直接改返回对象的布尔字段），并去掉 `validateChatResponse` 的跳过（避免空响应死循环）。
 
-## 真机验证结果（Redmi 22041216C，Android 13，KernelSU + LSPosed，Eta 4.0.2/4.0.3/4.0.5 debug）
+## 真机验证结果（Redmi 22041216C，Android 13，KernelSU + LSPosed，Eta 4.0.2/4.0.3 debug；4.0.5 源码核对）
 
 注入后 `hook_report.txt` 应有 8 条 OK（界面显示「已适配 7/7 组 · 8 个钩子点」）：
 
