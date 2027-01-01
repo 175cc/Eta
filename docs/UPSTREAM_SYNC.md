@@ -114,7 +114,7 @@ python scripts\preflight-upstream.py
 ## 本地构建做了什么
 
 1. `apply-android13-patch.sh`：把 `patches/android13-support.patch` 三方合并进工作区，
-   补齐 31 个文件的 API 34 运行时版本门（冲突时保留标记并失败，不产出坏包）。
+   补齐 33 个文件的 API 34 运行时版本门（冲突时保留标记并失败，不产出坏包）。
 2. `replay-android13.py`：
    - `app/build.gradle.kts`：`minSdk = 33`、移除上游 4.0.3 的 debug `.debug` 包名后缀、
      注入 Manifest 权限占位符、单元测试 JVM `-Xmx3g`；

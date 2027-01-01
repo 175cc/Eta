@@ -279,6 +279,31 @@ index a26cbba4..8b60314d 100644
              foregroundActive = true
          } catch (failure: RuntimeException) {
              AndroidAgentLogger.warn("MCP foreground service start failed: type=${failure.safeLogType()}")
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/phone/PhoneCommandMain.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/phone/PhoneCommandMain.kt
+index 45c1f837..df655c89 100644
+--- a/app/src/main/kotlin/io/github/mangi/eta/agent/phone/PhoneCommandMain.kt
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/phone/PhoneCommandMain.kt
+@@ -1,8 +1,8 @@
+ package io.github.mangi.eta.agent.phone
+ 
+-import android.content.Context
+ import android.os.Looper
+ import android.os.Process
++import io.github.mangi.eta.agent.system.SystemMainCompat
+ import kotlin.system.exitProcess
+ import org.json.JSONObject
+ 
+@@ -26,9 +26,7 @@ internal object PhoneCommandMain {
+                     PhoneOperation.error("UNKNOWN_TOOL", "未知一方应用操作")
+                 val userId = PhoneOperation.integer(request, "user_id", 0, 21474).toInt()
+                 if (Looper.getMainLooper() == null) Looper.prepareMainLooper()
+-                val activityThread = Class.forName("android.app.ActivityThread")
+-                val thread = activityThread.getMethod("systemMain").invoke(null)
+-                val context = activityThread.getMethod("getSystemContext").invoke(thread) as Context
++                val context = SystemMainCompat.systemContext()
+                 val access = RootPhoneProviderAccess(userId)
+                 if (tool == "capabilities") {
+                     val sources = JSONObject()
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt
 index 02f106a1..ba4c2eff 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/runtime/AgentExecutionService.kt
@@ -351,8 +376,76 @@ index 542f98e3..9878142d 100644
              (RootAccess.isGranted || EtaApp.serviceInstance != null)
          return !virtualDisplayPossible
      }
+diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/system/SystemMainCompat.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/system/SystemMainCompat.kt
+new file mode 100644
+index 00000000..f8728882
+--- /dev/null
++++ b/app/src/main/kotlin/io/github/mangi/eta/agent/system/SystemMainCompat.kt
+@@ -0,0 +1,62 @@
++package io.github.mangi.eta.agent.system
++
++import android.content.Context
++
++/**
++ * app_process 桥接进程获取 system Context 的兼容入口。
++ *
++ * MIUI 的 ActivityThread.systemMain() 会读取 /data/system/theme_config/theme_compatibility.xml，
++ * 文件缺失时直接抛 FileNotFoundException；在 root 尚未降权前补齐该文件并在异常后重试一次。
++ */
++internal object SystemMainCompat {
++    private const val THEME_COMPATIBILITY_PATH = "/data/system/theme_config/theme_compatibility.xml"
++
++    private val THEME_COMPATIBILITY_SOURCES = listOf(
++        "/product/media/theme/theme_compatibility.xml",
++        "/system/media/theme/theme_compatibility.xml",
++        "/product/etc/theme/theme_compatibility.xml",
++        "/vendor/media/theme/theme_compatibility.xml",
++    )
++
++    fun systemContext(): Context {
++        val activityThreadClass = Class.forName("android.app.ActivityThread")
++        val thread = invokeSystemMain(activityThreadClass)
++        return activityThreadClass.getMethod("getSystemContext").invoke(thread) as Context
++    }
++
++    /** 以当前 uid（通常为 root）补齐 MIUI 主题兼容配置；已有非空文件或源文件缺失时静默跳过。 */
++    fun ensureThemeCompatibilityConfig() {
++        runCatching {
++            val target = java.io.File(THEME_COMPATIBILITY_PATH)
++            if (target.isFile && target.length() > 0L) return
++            val source = THEME_COMPATIBILITY_SOURCES
++                .map { java.io.File(it) }
++                .firstOrNull { it.isFile && it.length() > 0L } ?: return
++            target.parentFile?.mkdirs()
++            source.inputStream().use { input ->
++                target.outputStream().use { output -> input.copyTo(output) }
++            }
++            target.setReadable(true, false)
++        }
++    }
++
++    private fun invokeSystemMain(activityThreadClass: Class<*>): Any {
++        val systemMain = activityThreadClass.getMethod("systemMain")
++        return try {
++            systemMain.invoke(null) ?: error("ActivityThread.systemMain returned null")
++        } catch (exception: java.lang.reflect.InvocationTargetException) {
++            if (!isMissingThemeCompatibilityConfig(exception.cause)) throw exception
++            ensureThemeCompatibilityConfig()
++            systemMain.invoke(null) ?: error("ActivityThread.systemMain returned null")
++        }
++    }
++
++    private fun isMissingThemeCompatibilityConfig(throwable: Throwable?): Boolean {
++        var current = throwable
++        while (current != null) {
++            if (current is java.io.FileNotFoundException) return true
++            current = current.cause
++        }
++        return false
++    }
++}
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
-index dfb70d31..7f3a8f53 100644
+index dfb70d31..022d4277 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
 @@ -1,5 +1,6 @@
@@ -362,7 +455,7 @@ index dfb70d31..7f3a8f53 100644
  import android.view.Display
  import io.github.mangi.eta.BuildConfig
  import java.util.Locale
-@@ -61,16 +62,34 @@ internal object CanvasRoutingPolicy {
+@@ -61,16 +62,37 @@ internal object CanvasRoutingPolicy {
              FLAG_OWN_FOCUS or
              FLAG_STEAL_TOP_FOCUS_DISABLED
  
@@ -370,6 +463,9 @@ index dfb70d31..7f3a8f53 100644
 -        val required = DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
 +    // Android 13 可用旧式重载创建受信任虚拟屏；OWN_FOCUS / STEAL_TOP_FOCUS_DISABLED 焦点隔离自 Android 14 起才有。
 +    fun supportsBackgroundDisplay(sdkInt: Int): Boolean = sdkInt >= 33
++
++    /** LSPosed 系统级虚拟屏 Hook 依赖 API 34 的 VirtualDisplayConfig，Android 13 只能走 Root 桥。 */
++    fun supportsLsposedBackgroundDisplay(sdkInt: Int): Boolean = sdkInt >= 34
 +
 +    /** Android 14 起才要求独立焦点隔离：Display 标志位与隐藏 IME 策略均按该阈值判定。 */
 +    fun requiresFocusIsolation(sdkInt: Int): Boolean = sdkInt >= 34
@@ -404,10 +500,18 @@ index dfb70d31..7f3a8f53 100644
          return missing.joinToString(",")
      }
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
-index 214d355e..53d15fb2 100644
+index 214d355e..caf08d2d 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
-@@ -115,6 +115,10 @@ internal object VirtualDisplayCommandMain {
+@@ -8,6 +8,7 @@ import android.os.Process
+ import android.view.Display
+ import android.view.Surface
+ import io.github.mangi.eta.agent.accessibility.AccessibilityProtectionProtocol
++import io.github.mangi.eta.agent.system.SystemMainCompat
+ import java.io.BufferedReader
+ import java.io.InputStreamReader
+ import java.util.UUID
+@@ -115,6 +116,10 @@ internal object VirtualDisplayCommandMain {
      }
  
      private fun holdVirtualDisplay(request: JSONObject, reader: BufferedReader) {
@@ -418,16 +522,16 @@ index 214d355e..53d15fb2 100644
          val userId = request.optInt("user_id", 0)
          val token = request.optString("surface_token")
          val width = request.optInt("width", 1080).coerceIn(320, 4096)
-@@ -127,6 +131,8 @@ internal object VirtualDisplayCommandMain {
+@@ -127,6 +132,8 @@ internal object VirtualDisplayCommandMain {
              exitProcess(1)
          }
  
 +        // 切到 system uid 前仍持有 root：先补齐 MIUI 的 theme_compatibility.xml，避免 systemMain 崩在 FileNotFoundException。
-+        ensureMiuiThemeCompatibilityConfig()
++        SystemMainCompat.ensureThemeCompatibilityConfig()
          // 优先切换至 SYSTEM_UID (1000) 以通过 DisplayManagerService 对 ADD_TRUSTED_DISPLAY 与 CAPTURE_VIDEO_OUTPUT 的校验
          switchToSystemUidIfPossible()
  
-@@ -163,16 +169,24 @@ internal object VirtualDisplayCommandMain {
+@@ -163,16 +170,24 @@ internal object VirtualDisplayCommandMain {
          }
          val imePolicyResult = applyDisplayImePolicyHide(displayId)
          if (!imePolicyResult.ok) {
@@ -462,7 +566,7 @@ index 214d355e..53d15fb2 100644
          }
  
          println("$READY_PREFIX$displayId")
-@@ -348,6 +362,7 @@ internal object VirtualDisplayCommandMain {
+@@ -348,41 +363,53 @@ internal object VirtualDisplayCommandMain {
      }
  
      @android.annotation.SuppressLint("WrongConstant")
@@ -470,13 +574,12 @@ index 214d355e..53d15fb2 100644
      private fun createTrustedVirtualDisplay(
          surface: Surface,
          width: Int,
-@@ -355,37 +370,98 @@ internal object VirtualDisplayCommandMain {
+         height: Int,
          densityDpi: Int,
      ): android.hardware.display.VirtualDisplay? = runCatching {
-         val activityThreadClass = Class.forName("android.app.ActivityThread")
+-        val activityThreadClass = Class.forName("android.app.ActivityThread")
 -        val thread = activityThreadClass.getMethod("systemMain").invoke(null)
-+        val thread = invokeSystemMain(activityThreadClass)
-         val systemContext = activityThreadClass.getMethod("getSystemContext").invoke(thread) as android.content.Context
+-        val systemContext = activityThreadClass.getMethod("getSystemContext").invoke(thread) as android.content.Context
 -        val config = android.hardware.display.VirtualDisplayConfig.Builder(
 -            CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
 -            width,
@@ -500,6 +603,7 @@ index 214d355e..53d15fb2 100644
 -            args[1] = null // MediaProjection
 -            args[2] = config
 -            createMethod.invoke(dmg, *args) as? android.hardware.display.VirtualDisplay
++        val systemContext = SystemMainCompat.systemContext()
 +        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
 +            val config = android.hardware.display.VirtualDisplayConfig.Builder(
 +                CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
@@ -543,59 +647,8 @@ index 214d355e..53d15fb2 100644
          }
      }.getOrNull()
  
-+    private const val THEME_COMPATIBILITY_PATH = "/data/system/theme_config/theme_compatibility.xml"
-+
-+    private val THEME_COMPATIBILITY_SOURCES = listOf(
-+        "/product/media/theme/theme_compatibility.xml",
-+        "/system/media/theme/theme_compatibility.xml",
-+        "/product/etc/theme/theme_compatibility.xml",
-+        "/vendor/media/theme/theme_compatibility.xml",
-+    )
-+
-+    /**
-+     * MIUI 的 ActivityThread.systemMain() 会读取主题兼容配置，文件缺失时直接抛 FileNotFoundException。
-+     * 以 root 身份把只读分区里的原始文件补齐到 /data/system/theme_config，失败时静默交由调用方重试。
-+     */
-+    private fun ensureMiuiThemeCompatibilityConfig() {
-+        runCatching {
-+            val target = java.io.File(THEME_COMPATIBILITY_PATH)
-+            if (target.isFile && target.length() > 0L) return
-+            val source = THEME_COMPATIBILITY_SOURCES
-+                .map { java.io.File(it) }
-+                .firstOrNull { it.isFile && it.length() > 0L } ?: return
-+            target.parentFile?.mkdirs()
-+            source.inputStream().use { input ->
-+                target.outputStream().use { output -> input.copyTo(output) }
-+            }
-+            target.setReadable(true, false)
-+        }
-+    }
-+
-+    private fun invokeSystemMain(activityThreadClass: Class<*>): Any {
-+        val systemMain = activityThreadClass.getMethod("systemMain")
-+        return try {
-+            systemMain.invoke(null) ?: error("ActivityThread.systemMain returned null")
-+        } catch (exception: java.lang.reflect.InvocationTargetException) {
-+            if (!isMissingThemeCompatibilityConfig(exception.cause)) throw exception
-+            ensureMiuiThemeCompatibilityConfig()
-+            systemMain.invoke(null) ?: error("ActivityThread.systemMain returned null")
-+        }
-+    }
-+
-+    private fun isMissingThemeCompatibilityConfig(throwable: Throwable?): Boolean {
-+        var current = throwable
-+        while (current != null) {
-+            if (current is java.io.FileNotFoundException) return true
-+            current = current.cause
-+        }
-+        return false
-+    }
-+
-     private fun moveTaskToMainDisplay(request: JSONObject): JSONObject {
-         val displayId = request.optInt("display_id", Display.INVALID_DISPLAY)
-         val targetPackage = request.optString("package_name").trim()
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
-index 925dd16b..da5e8f5e 100644
+index 925dd16b..32bd7334 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
 @@ -12,6 +12,7 @@ import android.hardware.display.VirtualDisplay
@@ -606,16 +659,21 @@ index 925dd16b..da5e8f5e 100644
  import android.os.Handler
  import android.os.HandlerThread
  import android.os.SystemClock
-@@ -65,7 +66,7 @@ internal object VirtualDisplayController {
+@@ -64,8 +65,11 @@ internal object VirtualDisplayController {
+     private var lastUiFrameAtElapsedMs: Long = 0L
      private val mutedPackages = linkedSetOf<String>()
  
-     fun isBackendAvailable(rootAvailable: Boolean, lsposedAvailable: Boolean): Boolean =
+-    fun isBackendAvailable(rootAvailable: Boolean, lsposedAvailable: Boolean): Boolean =
 -        rootAvailable || lsposedAvailable
-+        CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT) && (rootAvailable || lsposedAvailable)
++    fun isBackendAvailable(rootAvailable: Boolean, lsposedAvailable: Boolean): Boolean {
++        if (!CanvasRoutingPolicy.supportsBackgroundDisplay(Build.VERSION.SDK_INT)) return false
++        if (rootAvailable) return true
++        return lsposedAvailable && CanvasRoutingPolicy.supportsLsposedBackgroundDisplay(Build.VERSION.SDK_INT)
++    }
  
      fun setStageExpanded(expanded: Boolean) {
          highFrequencyPreview = expanded
-@@ -91,6 +92,7 @@ internal object VirtualDisplayController {
+@@ -91,6 +95,7 @@ internal object VirtualDisplayController {
          context: Context,
          rootAvailable: () -> Boolean = { RootAccess.isGranted },
      ): Int? {
@@ -623,7 +681,7 @@ index 925dd16b..da5e8f5e 100644
          val appContext = context.applicationContext
          val manager = appContext.getSystemService(DisplayManager::class.java) ?: return null
          // 创建可包含 Binder 与 Root 等待；发布状态和释放不等待这把创建锁。
-@@ -683,6 +685,7 @@ internal object VirtualDisplayController {
+@@ -683,6 +688,7 @@ internal object VirtualDisplayController {
      }
  
      @android.annotation.SuppressLint("WrongConstant")
@@ -631,7 +689,7 @@ index 925dd16b..da5e8f5e 100644
      private fun tryCreateInProcessVirtualDisplay(
          appContext: Context,
          surface: android.view.Surface,
-@@ -692,16 +695,28 @@ internal object VirtualDisplayController {
+@@ -692,16 +698,28 @@ internal object VirtualDisplayController {
      ): VirtualDisplay? = runCatching {
          runCatching { HiddenApiBypass.addHiddenApiExemptions("Landroid/hardware/display/") }
          val dm = appContext.getSystemService(DisplayManager::class.java) ?: return@runCatching null
@@ -657,7 +715,7 @@ index 925dd16b..da5e8f5e 100644
 +                .build()
 +            dm.createVirtualDisplay(config)
 +        } else {
-+            // Android 13 只有旧式重载；TRUSTED/_OWN_FOCUS 在该版本不可用，实际不会走到这里。
++            // Android 13 只有旧式重载；系统级虚拟屏 Hook 自 API 34 起生效，此分支仅在 Root 桥不可用时尽力尝试。
 +            dm.createVirtualDisplay(
 +                CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
 +                width,
@@ -1158,10 +1216,10 @@ index 3f95d5f3..27c6d2fe 100644
      @Test
      fun legacySearchSuggestionsEventsAreIgnoredAndBlockSourcesRoundTrip() {
 diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
-index bd25af88..bcb4def2 100644
+index bd25af88..6c8f9eda 100644
 --- a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
 +++ b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
-@@ -117,27 +117,52 @@ class CanvasRoutingPolicyTest {
+@@ -117,27 +117,54 @@ class CanvasRoutingPolicyTest {
          assertTrue((flags and CanvasRoutingPolicy.FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
      }
  
@@ -1173,6 +1231,8 @@ index bd25af88..bcb4def2 100644
 +        assertTrue(CanvasRoutingPolicy.supportsBackgroundDisplay(37))
 +        assertFalse(CanvasRoutingPolicy.requiresFocusIsolation(33))
 +        assertTrue(CanvasRoutingPolicy.requiresFocusIsolation(34))
++        assertFalse(CanvasRoutingPolicy.supportsLsposedBackgroundDisplay(33))
++        assertTrue(CanvasRoutingPolicy.supportsLsposedBackgroundDisplay(34))
 +    }
 +
      @Test
