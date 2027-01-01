@@ -352,21 +352,59 @@ index 542f98e3..9878142d 100644
          return !virtualDisplayPossible
      }
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
-index dfb70d31..0cc0ec36 100644
+index dfb70d31..7f3a8f53 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicy.kt
-@@ -61,6 +61,9 @@ internal object CanvasRoutingPolicy {
+@@ -1,5 +1,6 @@
+ package io.github.mangi.eta.agent.virtualdisplay
+ 
++import android.os.Build
+ import android.view.Display
+ import io.github.mangi.eta.BuildConfig
+ import java.util.Locale
+@@ -61,16 +62,34 @@ internal object CanvasRoutingPolicy {
              FLAG_OWN_FOCUS or
              FLAG_STEAL_TOP_FOCUS_DISABLED
  
-+    // Android 13 尚无独立焦点与禁止抢占顶层焦点的组合能力，后台画布从 Android 14 起启用。
-+    fun supportsBackgroundDisplay(sdkInt: Int): Boolean = sdkInt >= 34
+-    fun hasRequiredDisplayFlags(flags: Int): Boolean {
+-        val required = DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
++    // Android 13 可用旧式重载创建受信任虚拟屏；OWN_FOCUS / STEAL_TOP_FOCUS_DISABLED 焦点隔离自 Android 14 起才有。
++    fun supportsBackgroundDisplay(sdkInt: Int): Boolean = sdkInt >= 33
 +
-     fun hasRequiredDisplayFlags(flags: Int): Boolean {
-         val required = DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
++    /** Android 14 起才要求独立焦点隔离：Display 标志位与隐藏 IME 策略均按该阈值判定。 */
++    fun requiresFocusIsolation(sdkInt: Int): Boolean = sdkInt >= 34
++
++    fun requiredDisplayFlagMask(sdkInt: Int): Int =
++        if (requiresFocusIsolation(sdkInt)) {
++            DISPLAY_FLAG_TRUSTED or DISPLAY_FLAG_OWN_FOCUS or DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED
++        } else {
++            DISPLAY_FLAG_TRUSTED
++        }
++
++    fun hasRequiredDisplayFlags(flags: Int, sdkInt: Int = Build.VERSION.SDK_INT): Boolean {
++        val required = requiredDisplayFlagMask(sdkInt)
          return flags and required == required
+     }
+ 
+-    fun missingDisplayFlagsDescription(flags: Int): String {
++    fun missingDisplayFlagsDescription(flags: Int, sdkInt: Int = Build.VERSION.SDK_INT): String {
++        val required = requiredDisplayFlagMask(sdkInt)
+         val missing = buildList {
+-            if ((flags and DISPLAY_FLAG_TRUSTED) == 0) add("TRUSTED")
+-            if ((flags and DISPLAY_FLAG_OWN_FOCUS) == 0) add("OWN_FOCUS")
+-            if ((flags and DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED) == 0) add("STEAL_TOP_FOCUS_DISABLED")
++            if ((required and DISPLAY_FLAG_TRUSTED) != 0 && (flags and DISPLAY_FLAG_TRUSTED) == 0) add("TRUSTED")
++            if ((required and DISPLAY_FLAG_OWN_FOCUS) != 0 && (flags and DISPLAY_FLAG_OWN_FOCUS) == 0) add("OWN_FOCUS")
++            if ((required and DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED) != 0 &&
++                (flags and DISPLAY_FLAG_STEAL_TOP_FOCUS_DISABLED) == 0
++            ) {
++                add("STEAL_TOP_FOCUS_DISABLED")
++            }
+         }
+         return missing.joinToString(",")
+     }
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
-index 214d355e..c39c7a50 100644
+index 214d355e..53d15fb2 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
 +++ b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayCommandMain.kt
 @@ -115,6 +115,10 @@ internal object VirtualDisplayCommandMain {
@@ -380,7 +418,51 @@ index 214d355e..c39c7a50 100644
          val userId = request.optInt("user_id", 0)
          val token = request.optString("surface_token")
          val width = request.optInt("width", 1080).coerceIn(320, 4096)
-@@ -348,6 +352,7 @@ internal object VirtualDisplayCommandMain {
+@@ -127,6 +131,8 @@ internal object VirtualDisplayCommandMain {
+             exitProcess(1)
+         }
+ 
++        // 切到 system uid 前仍持有 root：先补齐 MIUI 的 theme_compatibility.xml，避免 systemMain 崩在 FileNotFoundException。
++        ensureMiuiThemeCompatibilityConfig()
+         // 优先切换至 SYSTEM_UID (1000) 以通过 DisplayManagerService 对 ADD_TRUSTED_DISPLAY 与 CAPTURE_VIDEO_OUTPUT 的校验
+         switchToSystemUidIfPossible()
+ 
+@@ -163,16 +169,24 @@ internal object VirtualDisplayCommandMain {
+         }
+         val imePolicyResult = applyDisplayImePolicyHide(displayId)
+         if (!imePolicyResult.ok) {
+-            releaseRetainedDisplay()
+-            val errorJson = JSONObject()
+-                .put("ok", false)
+-                .put("code", "DISPLAY_ISOLATION_UNAVAILABLE")
+-                .put("reason", imePolicyResult.reason)
+-                .put("uid", Process.myUid())
+-            imePolicyResult.actualPolicy?.let { errorJson.put("actual_policy", it) }
+-            imePolicyResult.errorType?.let { errorJson.put("error_type", it) }
+-            println(RESULT_PREFIX + errorJson)
+-            exitProcess(1)
++            if (CanvasRoutingPolicy.requiresFocusIsolation(android.os.Build.VERSION.SDK_INT)) {
++                releaseRetainedDisplay()
++                val errorJson = JSONObject()
++                    .put("ok", false)
++                    .put("code", "DISPLAY_ISOLATION_UNAVAILABLE")
++                    .put("reason", imePolicyResult.reason)
++                    .put("uid", Process.myUid())
++                imePolicyResult.actualPolicy?.let { errorJson.put("actual_policy", it) }
++                imePolicyResult.errorType?.let { errorJson.put("error_type", it) }
++                println(RESULT_PREFIX + errorJson)
++                exitProcess(1)
++            }
++            // Android 13 的 WMS 未提供完整隐藏 IME 策略时跳过该步，不阻断虚拟屏创建与交互。
++            println(
++                "ETA_VD_NOTE:ime_policy_skipped reason=${imePolicyResult.reason} " +
++                    "actual=${imePolicyResult.actualPolicy} error=${imePolicyResult.errorType}",
++            )
++            System.out.flush()
+         }
+ 
+         println("$READY_PREFIX$displayId")
+@@ -348,6 +362,7 @@ internal object VirtualDisplayCommandMain {
      }
  
      @android.annotation.SuppressLint("WrongConstant")
@@ -388,9 +470,12 @@ index 214d355e..c39c7a50 100644
      private fun createTrustedVirtualDisplay(
          surface: Surface,
          width: Int,
-@@ -357,32 +362,45 @@ internal object VirtualDisplayCommandMain {
+@@ -355,37 +370,98 @@ internal object VirtualDisplayCommandMain {
+         densityDpi: Int,
+     ): android.hardware.display.VirtualDisplay? = runCatching {
          val activityThreadClass = Class.forName("android.app.ActivityThread")
-         val thread = activityThreadClass.getMethod("systemMain").invoke(null)
+-        val thread = activityThreadClass.getMethod("systemMain").invoke(null)
++        val thread = invokeSystemMain(activityThreadClass)
          val systemContext = activityThreadClass.getMethod("getSystemContext").invoke(thread) as android.content.Context
 -        val config = android.hardware.display.VirtualDisplayConfig.Builder(
 -            CanvasRoutingPolicy.VIRTUAL_DISPLAY_NAME,
@@ -444,7 +529,7 @@ index 214d355e..c39c7a50 100644
 +                dm?.createVirtualDisplay(config)
 +            }
          } else {
-+            // Android 13 的桥接进程在进入前已被 holdVirtualDisplay 拦截，保留旧式重载只为编译期完整性。
++            // Android 13 走旧式重载：flags 仍传完整组合，但 Display 侧只会回填 TRUSTED 等 13 已有的标志位。
              val dm = systemContext.getSystemService(android.hardware.display.DisplayManager::class.java)
 -            dm?.createVirtualDisplay(config)
 +            dm?.createVirtualDisplay(
@@ -458,6 +543,57 @@ index 214d355e..c39c7a50 100644
          }
      }.getOrNull()
  
++    private const val THEME_COMPATIBILITY_PATH = "/data/system/theme_config/theme_compatibility.xml"
++
++    private val THEME_COMPATIBILITY_SOURCES = listOf(
++        "/product/media/theme/theme_compatibility.xml",
++        "/system/media/theme/theme_compatibility.xml",
++        "/product/etc/theme/theme_compatibility.xml",
++        "/vendor/media/theme/theme_compatibility.xml",
++    )
++
++    /**
++     * MIUI 的 ActivityThread.systemMain() 会读取主题兼容配置，文件缺失时直接抛 FileNotFoundException。
++     * 以 root 身份把只读分区里的原始文件补齐到 /data/system/theme_config，失败时静默交由调用方重试。
++     */
++    private fun ensureMiuiThemeCompatibilityConfig() {
++        runCatching {
++            val target = java.io.File(THEME_COMPATIBILITY_PATH)
++            if (target.isFile && target.length() > 0L) return
++            val source = THEME_COMPATIBILITY_SOURCES
++                .map { java.io.File(it) }
++                .firstOrNull { it.isFile && it.length() > 0L } ?: return
++            target.parentFile?.mkdirs()
++            source.inputStream().use { input ->
++                target.outputStream().use { output -> input.copyTo(output) }
++            }
++            target.setReadable(true, false)
++        }
++    }
++
++    private fun invokeSystemMain(activityThreadClass: Class<*>): Any {
++        val systemMain = activityThreadClass.getMethod("systemMain")
++        return try {
++            systemMain.invoke(null) ?: error("ActivityThread.systemMain returned null")
++        } catch (exception: java.lang.reflect.InvocationTargetException) {
++            if (!isMissingThemeCompatibilityConfig(exception.cause)) throw exception
++            ensureMiuiThemeCompatibilityConfig()
++            systemMain.invoke(null) ?: error("ActivityThread.systemMain returned null")
++        }
++    }
++
++    private fun isMissingThemeCompatibilityConfig(throwable: Throwable?): Boolean {
++        var current = throwable
++        while (current != null) {
++            if (current is java.io.FileNotFoundException) return true
++            current = current.cause
++        }
++        return false
++    }
++
+     private fun moveTaskToMainDisplay(request: JSONObject): JSONObject {
+         val displayId = request.optInt("display_id", Display.INVALID_DISPLAY)
+         val targetPackage = request.optString("package_name").trim()
 diff --git a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt b/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
 index 925dd16b..da5e8f5e 100644
 --- a/app/src/main/kotlin/io/github/mangi/eta/agent/virtualdisplay/VirtualDisplayController.kt
@@ -1022,23 +1158,68 @@ index 3f95d5f3..27c6d2fe 100644
      @Test
      fun legacySearchSuggestionsEventsAreIgnoredAndBlockSourcesRoundTrip() {
 diff --git a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
-index bd25af88..63cf500a 100644
+index bd25af88..bcb4def2 100644
 --- a/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
 +++ b/app/src/test/kotlin/io/github/mangi/eta/agent/virtualdisplay/CanvasRoutingPolicyTest.kt
-@@ -117,6 +117,13 @@ class CanvasRoutingPolicyTest {
+@@ -117,27 +117,52 @@ class CanvasRoutingPolicyTest {
          assertTrue((flags and CanvasRoutingPolicy.FLAG_DESTROY_CONTENT_ON_REMOVAL) != 0)
      }
  
 +    @Test
-+    fun backgroundDisplayRequiresAndroid14FocusIsolation() {
-+        assertFalse(CanvasRoutingPolicy.supportsBackgroundDisplay(33))
++    fun backgroundDisplaySupportedFromAndroid13() {
++        assertFalse(CanvasRoutingPolicy.supportsBackgroundDisplay(32))
++        assertTrue(CanvasRoutingPolicy.supportsBackgroundDisplay(33))
 +        assertTrue(CanvasRoutingPolicy.supportsBackgroundDisplay(34))
 +        assertTrue(CanvasRoutingPolicy.supportsBackgroundDisplay(37))
++        assertFalse(CanvasRoutingPolicy.requiresFocusIsolation(33))
++        assertTrue(CanvasRoutingPolicy.requiresFocusIsolation(34))
 +    }
 +
      @Test
      fun displayMustExposeAllIsolationFlagsAfterCreation() {
          val platformDisplayFlags = (1 shl 7) or (1 shl 11) or (1 shl 12)
+-        assertTrue(CanvasRoutingPolicy.hasRequiredDisplayFlags(platformDisplayFlags))
++        assertTrue(CanvasRoutingPolicy.hasRequiredDisplayFlags(platformDisplayFlags, sdkInt = 34))
+         for (requiredBit in listOf(7, 11, 12)) {
+-            assertFalse(CanvasRoutingPolicy.hasRequiredDisplayFlags(platformDisplayFlags and (1 shl requiredBit).inv()))
++            assertFalse(
++                CanvasRoutingPolicy.hasRequiredDisplayFlags(
++                    platformDisplayFlags and (1 shl requiredBit).inv(),
++                    sdkInt = 34,
++                ),
++            )
+         }
+-        assertFalse(CanvasRoutingPolicy.hasRequiredDisplayFlags(CanvasRoutingPolicy.FLAG_TRUSTED))
++        assertFalse(CanvasRoutingPolicy.hasRequiredDisplayFlags(CanvasRoutingPolicy.FLAG_TRUSTED, sdkInt = 34))
++    }
++
++    @Test
++    fun android13VirtualDisplayOnlyRequiresTrustedFlag() {
++        // 实测 Android 13 虚拟屏 Display flags = 0x780（含 TRUSTED 1<<7，无 OWN_FOCUS / STEAL_TOP_FOCUS_DISABLED）。
++        assertTrue(CanvasRoutingPolicy.hasRequiredDisplayFlags(0x780, sdkInt = 33))
++        assertTrue(CanvasRoutingPolicy.hasRequiredDisplayFlags(1 shl 7, sdkInt = 33))
++        assertFalse(CanvasRoutingPolicy.hasRequiredDisplayFlags(0, sdkInt = 33))
++        assertEquals("", CanvasRoutingPolicy.missingDisplayFlagsDescription(0x780, sdkInt = 33))
++        assertEquals("TRUSTED", CanvasRoutingPolicy.missingDisplayFlagsDescription(0, sdkInt = 33))
+     }
+ 
+     @Test
+     fun missingDisplayFlagsDescriptionReportsMissingBits() {
+         val full = (1 shl 7) or (1 shl 11) or (1 shl 12)
+-        assertEquals("", CanvasRoutingPolicy.missingDisplayFlagsDescription(full))
++        assertEquals("", CanvasRoutingPolicy.missingDisplayFlagsDescription(full, sdkInt = 34))
+         assertEquals(
+             "OWN_FOCUS,STEAL_TOP_FOCUS_DISABLED",
+-            CanvasRoutingPolicy.missingDisplayFlagsDescription(1 shl 7),
++            CanvasRoutingPolicy.missingDisplayFlagsDescription(1 shl 7, sdkInt = 34),
+         )
+         assertEquals(
+             "TRUSTED,OWN_FOCUS,STEAL_TOP_FOCUS_DISABLED",
+-            CanvasRoutingPolicy.missingDisplayFlagsDescription(0),
++            CanvasRoutingPolicy.missingDisplayFlagsDescription(0, sdkInt = 34),
+         )
+     }
+ 
 diff --git a/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt b/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt
 index fdc704f1..8d2b4271 100644
 --- a/app/src/test/kotlin/io/github/mangi/eta/ui/app/LocalNetworkPermissionTest.kt
